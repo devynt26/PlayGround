@@ -48,13 +48,21 @@ try {
       throw Object.assign(new Error(`HTTP ${status ?? 'navigation failure'} loading ${url}`), { exitCode: transientStatus ? 75 : 1 });
     }
     await timed(`${name} render wait`, async () => {
-      await page.locator(process.env.CAPTURE_READY_SELECTOR || '#game').waitFor({ state: 'visible', timeout: 30000 });
-      await page.waitForFunction(() => {
-        const canvas = document.querySelector('#game');
-        if (!canvas || canvas.width < 2 || canvas.height < 2) return false;
-        const rect = canvas.getBoundingClientRect();
-        return rect.width > 0 && rect.height > 0 && (canvas.getContext('webgl2') || canvas.getContext('webgl'));
-      }, null, { timeout: 30000 });
+      const readySelector = process.env.CAPTURE_READY_SELECTOR || '#stage';
+      await page.locator(readySelector).waitFor({ state: 'visible', timeout: 30000 });
+      await page.waitForFunction(selector => {
+        const stage = document.querySelector(selector);
+        if (!stage) return false;
+        const stageRect = stage.getBoundingClientRect();
+        if (stageRect.width < 2 || stageRect.height < 2) return false;
+        const canvas = Array.from(stage.querySelectorAll('canvas')).find(candidate => {
+          const rect = candidate.getBoundingClientRect();
+          return candidate.id !== 'mapCanvas' && candidate.width > 2 && candidate.height > 2 && rect.width > 2 && rect.height > 2;
+        });
+        if (!canvas) return false;
+        const context = canvas.getContext('webgl2') || canvas.getContext('webgl');
+        return Boolean(context && document.querySelector('#speedNum')?.textContent.trim());
+      }, readySelector, { timeout: 30000 });
       await page.waitForTimeout(1500);
       if (pageErrors.length) throw new Error(`${name} page error: ${pageErrors.join('; ')}`);
     });
