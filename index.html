@@ -1259,6 +1259,17 @@ function createSim(scenario, startZ, vehicleId, options){
     else if (kind === "interior") tune = [0.32, 0.075, 0.40]; // black interior pieces: crumple like sheet metal, no yield from spawn settle or driving
     else if (kind === "skin") tune = [0.62, 0.090, 0.48];  // closed hood/trunk/roof skin, stays shut/flat undamaged and through a burnout, forms/folds on a hit
     else if (kind === "sheet") tune = [0.50, 0.085, 0.44]; // subdivided panel sheet grid with backing ties: rigid/round undamaged, yields/folds progressively in a crash
+    /* Roof structure is a load-bearing hoop, not a fabric top:
+       the sheet, ribs and headliner under it hold their camber
+       under their own weight and only fold in a real rollover. */
+    else if (kind === "roof") tune = [0.88, 0.170, 0.72];
+    else if (kind === "headliner") tune = [0.76, 0.120, 0.54];
+    /* Window surrounds are the stiffest sheet members: each
+       opening keeps its exact pane shape so glass, seal and
+       metal stay mated instead of gaping open in a hit. */
+    else if (kind === "windowFrame") tune = [0.92, 0.240, 0.92];
+    else if (kind === "bumperFrame") tune = [0.74, 0.090, 0.62];
+    else if (kind === "lampFrame") tune = [0.70, 0.075, 0.42];
     else if (kind === "hinge") tune = [0.60, 0.090, 0.50]; // panel hinge edge (hood cowl, trunk front, door front pillars): strong, panel folds around it
     else if (kind === "latch") tune = [0.55, 0.055, 0.17]; // hood/trunk/door latch: holds the panel shut normally, breaks/releases on a hard hit so it can pop open and fold up (roof has no latch)
     else if (kind === "wing") tune = [0.62, 0.045, 0.42];  // Cessna wing/tail spar structure: folds/tears like car bodywork in a crash
@@ -1304,7 +1315,9 @@ function createSim(scenario, startZ, vehicleId, options){
        node mass can support jitter and shake the car apart. */
     if (kind === "frame" || kind === "bodyMount" || kind === "panel" ||
         kind === "skin" || kind === "sheet" || kind === "floor" ||
-        kind === "wheelWell" || kind === "interior"){
+        kind === "wheelWell" || kind === "interior" || kind === "roof" ||
+        kind === "headliner" || kind === "windowFrame" ||
+        kind === "bumperFrame" || kind === "lampFrame"){
       var zScale = zone === "front" ? [0.72, 0.78, 0.80] :
                    zone === "rear"  ? [0.78, 0.82, 0.84] :
                                       [1.10, 1.12, 1.08];
@@ -1346,10 +1359,22 @@ function createSim(scenario, startZ, vehicleId, options){
     if (kind === "bodyMount") tune[2] = Math.max(tune[2], 0.78);
     var bm = { a:a, b:b, rest:rest, orig:rest, stiff:tune[0] * stiffScale,
                yieldAt:tune[1], breakAt:tune[2], kind:kind, zone:zone,
+               /* coincident grid nodes are welded by a zero-length
+                  tie: it must hold them together forever, not count
+                  as a breakable sheet beam (0 * 2.05 was 0, so the
+                  first millimetre of movement "broke" four ties at
+                  spawn and poisoned the damage score) */
+               weld:rest < 1e-4,
                dead:false, strain:0, role:kind, damage:0, stiff0:tune[0] * stiffScale };
     st.beams.push(bm);
     return bm;
   }
+  /* Expose the tuned beam factory on the sim so late-built
+     structures (detachable lamp cages, which are anchored only
+     after the chassis exists) get the exact same beam tuning
+     and bookkeeping as every chassis beam instead of hand-rolled
+     beam objects. */
+  st.makeBeam = beam;
   var s, i;
   for (s = 0; s < 11; s++){                        // ring around each section
     i = s * 4;
@@ -2073,6 +2098,14 @@ function createSim(scenario, startZ, vehicleId, options){
                     shattered:false, announced:false, factor:factor, hitDiv:hitDiv, diagDiv:diagDiv,
                     diag:[dist(corners[0], corners[2]), dist(corners[1], corners[3])],
                     prevVel:null });
+    /* Window surround: a closed, stiff frame beam along every
+       edge of the pane, using the exact four body nodes the
+       glass is skinned to. This ties the opening to the roof,
+       pillars and belt line as one structural ring, so the metal
+       forms to the glass and cannot spread away from it and open
+       a slit into the cabin - on any vehicle or in any impact. */
+    for (var gi = 0; gi < 4; gi++)
+      beam(corners[gi], corners[(gi + 1) % 4], "windowFrame");
   }
   /* pickup: the bed carries no glass at all - the rear pane is the
      cab rear window only (sections 3-4) and the side panes sit in
@@ -2372,6 +2405,11 @@ function createSim(scenario, startZ, vehicleId, options){
        centre node latchFloor (null for the roof: no latch) */
     function buildTop(name, t0, t1, hingeT, latchT, latchFloor){
       var grid = { name:name, t0:t0, t1:t1, stations:[], nodes:[], disp:[] };
+      /* The roof gets a dedicated, stiffer beam kind: it is a
+         structural hoop and a load path, not a draped sheet.
+         Hood and trunk keep the yielding sheet tuning so they
+         still dent and fold normally. */
+      var gridKind = name === "roof" ? "roof" : "sheet";
       for (var t = t0; t <= t1 + 0.001; t += 0.5){
         var sec = secAt(t);
         /* grid nodes sit ON the concave/crown curve the front
@@ -2395,7 +2433,7 @@ function createSim(scenario, startZ, vehicleId, options){
       grid.stations.forEach(function(t, si){
         var L = grid.nodes[si][0], R = grid.nodes[si][1];
         var kind = (hingeT !== null && Math.abs(t - hingeT) < 0.001) ?
-                   "hinge" : "sheet";
+                   "hinge" : gridKind;
         sheetBeam(L, R, kind);
         var secs = Math.abs(t - Math.round(t)) < 0.001 ?
                    [Math.round(t)] : [Math.floor(t), Math.ceil(t)];
@@ -2417,16 +2455,41 @@ function createSim(scenario, startZ, vehicleId, options){
         });
         if (si > 0){
           var pL = grid.nodes[si - 1][0], pR = grid.nodes[si - 1][1];
-          sheetBeam(pL, L); sheetBeam(pR, R);  // longitudinal seams
-          sheetBeam(pL, R); sheetBeam(pR, L);  // cell diagonals
+          sheetBeam(pL, L, gridKind); sheetBeam(pR, R, gridKind);
+          sheetBeam(pL, R, gridKind); sheetBeam(pR, L, gridKind);
           /* diagonal backing to the crown fore/aft: a second
              triangulated layer under the skin */
           var crownHere = 70 + Math.round(t);
           var crownPrev = 70 + Math.round(grid.stations[si - 1]);
-          sheetBeam(pL, crownHere); sheetBeam(pR, crownHere);
-          sheetBeam(L, crownPrev); sheetBeam(R, crownPrev);
+          sheetBeam(pL, crownHere, gridKind); sheetBeam(pR, crownHere, gridKind);
+          sheetBeam(L, crownPrev, gridKind); sheetBeam(R, crownPrev, gridKind);
         }
       });
+      /* Roof bows: extra cambered hoops in the middle of every
+         bay, tied to the two sheet strips and to the end crowns.
+         They sit on the same crown curve the skin follows, so the
+         roof keeps its convex profile instead of sagging between
+         the section rings like a fabric top. */
+      if (name === "roof"){
+        for (var ri = 0; ri < grid.stations.length - 1; ri++){
+          var tA = grid.stations[ri], tB = grid.stations[ri + 1];
+          var tMid = (tA + tB) / 2, secMid = secAt(tMid);
+          var midCrown = 0.075 * Math.pow(Math.sin(Math.PI * 0.25), 1.4);
+          var bow = sheetNode(0, secMid[4] + midCrown, secMid[0],
+                              tMid, 6, "roofBow");
+          sheetBeam(grid.nodes[ri][0], bow, "roof");
+          sheetBeam(grid.nodes[ri][1], bow, "roof");
+          sheetBeam(grid.nodes[ri + 1][0], bow, "roof");
+          sheetBeam(grid.nodes[ri + 1][1], bow, "roof");
+          var nearA = Math.round(tA), nearB = Math.round(tB);
+          sheetBeam(bow, 70 + nearA, "roof");
+          sheetBeam(bow, 70 + nearB, "roof");
+          sheetBeam(bow, nearA * 4 + 2, "roof");
+          sheetBeam(bow, nearA * 4 + 3, "roof");
+          sheetBeam(bow, nearB * 4 + 2, "roof");
+          sheetBeam(bow, nearB * 4 + 3, "roof");
+        }
+      }
       if (latchT !== null){
         var li = grid.stations.indexOf(latchT);
         st.panelLatches[name] = { released:false, beams:[
@@ -2675,6 +2738,7 @@ function createSim(scenario, startZ, vehicleId, options){
         return sheetNode(x, y, z, t, 6, "interior");
       }
       function intBeam(a, b){ return sheetBeam(a, b, "interior"); }
+      function headBeam(a, b){ return sheetBeam(a, b, "headliner"); }
       var head = [];
       [4, 5, 6].forEach(function(s){
         var sec = sections[s], row = [
@@ -2682,17 +2746,17 @@ function createSim(scenario, startZ, vehicleId, options){
           intNode(0, sec[4] - 0.04, sec[0], s),
           intNode(0.5 * sec[2], sec[4] - 0.06, sec[0], s)];
         head.push(row);
-        intBeam(row[0], row[1]); intBeam(row[1], row[2]);
-        intBeam(row[0], 70 + s); intBeam(row[2], 70 + s);
-        intBeam(row[1], 70 + s);
-        intBeam(row[0], s * 4 + 2); intBeam(row[2], s * 4 + 3);
+        headBeam(row[0], row[1]); headBeam(row[1], row[2]);
+        headBeam(row[0], 70 + s); headBeam(row[2], 70 + s);
+        headBeam(row[1], 70 + s);
+        headBeam(row[0], s * 4 + 2); headBeam(row[2], s * 4 + 3);
       });
       for (var hi = 1; hi < head.length; hi++)
         for (var hc = 0; hc < 3; hc++){
-          intBeam(head[hi-1][hc], head[hi][hc]);
+          headBeam(head[hi-1][hc], head[hi][hc]);
           if (hc < 2){
-            intBeam(head[hi-1][hc], head[hi][hc+1]);
-            intBeam(head[hi-1][hc+1], head[hi][hc]);
+            headBeam(head[hi-1][hc], head[hi][hc+1]);
+            headBeam(head[hi-1][hc+1], head[hi][hc]);
           }
         }
       var tunnel = [];
@@ -2721,27 +2785,33 @@ function createSim(scenario, startZ, vehicleId, options){
     })();
     }   // end four-wheel-car panels (firewall/forepans fitted per vehicle above)
 
-    /* Bumpers, front and rear, on ALL vehicles: a shaped sheet
-       grid across the end face wrapping around both corners,
-       sized from that vehicle's own end section, with many
-       nodes and triangulated "sheet" beams tied into the end
-       ring, mid/crown/floor lines and the next section. It
-       bends and folds in on impact like the rest of the metal
-       instead of staying a rigid square, and only tears off
-       after many attachment beams snap. */
+    /* Bumpers, front and rear, on ALL vehicles: a continuous curved
+       sheet grid across the end face and around both corners.  The
+       profile is elliptical around the vehicle end, not a box: wide
+       centre sections are shallow, and the edge columns sweep aft/forward.
+       Every centre and corner node is triangulated into a single metal
+       grid and tied to the cage, so the rounded cover follows the metal
+       when it dents or folds. */
     function buildBumper(name, endSec, inSec, dir){
       var sec = sections[endSec];
-      var cols = [{u:-1,wrap:true},{u:-1},{u:-0.5},{u:0},
-                  {u:0.5},{u:1},{u:1,wrap:true}];
-      var grid = { endSec:endSec, nodes:[], disp:[] };
-      [0, 0.25, 0.5].forEach(function(r){
+      var cols = [
+        {u:-1.00,wrap:true},{u:-0.82,wrap:false},{u:-0.50,wrap:false},
+        {u: 0.00,wrap:false},{u: 0.50,wrap:false},{u: 0.82,wrap:false},
+        {u: 1.00,wrap:true}
+      ];
+      var grid = { endSec:endSec, nodes:[], disp:[], rows:[0,0.25,0.5,0.75,1] };
+      grid.rows.forEach(function(r){
         var half = sec[1] + (sec[2] - sec[1]) * r;
         var y = sec[3] + (sec[4] - sec[3]) * r;
         var row = cols.map(function(c){
-          return sheetNode(c.u * half + (c.wrap ? Math.sign(c.u) * 0.03 : 0),
-                           y,
-                           sec[0] - dir * (c.wrap ? 0.35 : 0) +
-                             dir * (1 - c.u * c.u) * 0.02,
+          var lateral = c.u * half;
+          var edge = Math.sqrt(Math.max(0, 1 - c.u * c.u));
+          var wrapX = c.wrap ? Math.sign(c.u) * (half * 0.10) : 0;
+          var crown = (r - 0.5) * (r - 0.5) * 0.018;
+          return sheetNode(lateral + wrapX,
+                           y - crown,
+                           sec[0] - dir * (c.wrap ? 0.30 : 0.10 * edge) -
+                             dir * (0.018 * c.u * c.u),
                            endSec, 6, name);
         });
         grid.nodes.push(row);
@@ -2754,12 +2824,12 @@ function createSim(scenario, startZ, vehicleId, options){
       });
       grid.nodes.forEach(function(row, ri){
         row.forEach(function(idx, ci){
-          if (ci > 0) sheetBeam(row[ci - 1], idx);
+          if (ci > 0) sheetBeam(row[ci - 1], idx, "bumperFrame");
           if (ri > 0){
-            sheetBeam(grid.nodes[ri - 1][ci], idx);
+            sheetBeam(grid.nodes[ri - 1][ci], idx, "bumperFrame");
             if (ci > 0){
-              sheetBeam(grid.nodes[ri - 1][ci - 1], idx);
-              sheetBeam(grid.nodes[ri - 1][ci], row[ci - 1]);
+              sheetBeam(grid.nodes[ri - 1][ci - 1], idx, "bumperFrame");
+              sheetBeam(grid.nodes[ri - 1][ci], row[ci - 1], "bumperFrame");
             }
           }
           var side = cols[ci].u < 0 ? -1 : 1;
@@ -2771,7 +2841,7 @@ function createSim(scenario, startZ, vehicleId, options){
              (side < 0 ? 48 : 59) + endSec,
              70 + endSec, 81 + endSec];
           ties.forEach(function(target){
-            var bm = sheetBeam(idx, target);
+            var bm = sheetBeam(idx, target, "bumperFrame");
             if (part) part.attach.push(bm);
           });
         });
@@ -4759,7 +4829,7 @@ function physicsStep(st, inp, h){
 
   /* ----- beams: plastic yield, then break ----- */
   st.beams.forEach(function(bm){
-    if (bm.dead) return;
+    if (bm.dead || bm.weld) return;
     var A = st.nodes[bm.a].p, B = st.nodes[bm.b].p;
     var d = Math.hypot(B.x-A.x, B.y-A.y, B.z-A.z);
     var strain = (d - bm.rest) / bm.rest;
@@ -4779,7 +4849,8 @@ function physicsStep(st, inp, h){
       /* damage builds over seconds of sustained overload, not in
          a few steps: a brief low-speed touch conforms the metal
          without shredding it; a sustained crush still weakens it */
-      bm.damage = Math.min(1, bm.damage + excess * 0.34 * h *
+      bm.damage = Math.min(bm.kind === "interior" ? 0.85 : 1,
+        bm.damage + excess * 0.34 * h *
         (st.vehicle.twoWheel ? 2.2 : 1));
       bm.stiff = bm.stiff0 * (1 - 0.55 * bm.damage);
     }
@@ -4792,11 +4863,16 @@ function physicsStep(st, inp, h){
        ~3.5% or accumulated damage), so hard-hit folds stay folded. */
     if ((bm.kind === "sheet" || bm.kind === "panel" ||
          bm.kind === "skin" || bm.kind === "floor" ||
-         bm.kind === "wheelWell" || bm.kind === "hinge") &&
-        bm.damage < 0.20 && Math.abs(strain) < bm.yieldAt &&
+         bm.kind === "wheelWell" || bm.kind === "hinge" ||
+         bm.kind === "roof" || bm.kind === "headliner" ||
+         bm.kind === "windowFrame") &&
+        bm.damage < (bm.kind === "roof" ? 0.34 : 0.20) &&
+        Math.abs(strain) < bm.yieldAt &&
         Math.abs(bm.rest - bm.orig) / bm.orig < 0.035 &&
         bm.rest !== bm.orig)
-      bm.rest += (bm.orig - bm.rest) * Math.min(1, h * 1.4);
+      bm.rest += (bm.orig - bm.rest) *
+        Math.min(1, h * (bm.kind === "roof" ? 3.2 :
+                         bm.kind === "windowFrame" ? 2.6 : 1.4));
     var breakLim = (grabbedBeam ? bm.breakAt * 0.72 : bm.breakAt) *
                    (1 - 0.45 * bm.damage);
     if (bm.kind === "prop"){
@@ -4808,8 +4884,15 @@ function physicsStep(st, inp, h){
     }
     var isSkin = bm.kind === "panel" || bm.kind === "wheelWell" || bm.kind === "interior" || bm.kind === "floor" ||
                  bm.kind === "sheet" || bm.kind === "hinge" || bm.kind === "latch";
-    if (bm.damage >= 1 || strain > breakLim || strain < -breakLim * 1.8 ||
-        d > bm.orig * 2.05){   // overstretched past saving: it tears, not sheets
+    /* Interior cage, roof hoops and window frames yield, bend and
+       fold but never snap: dash, seats, console, roof camber and
+       window openings stay welded to the body frame through every
+       crash on every vehicle. Only the metal and brittle plastic
+       around them can tear away. */
+    if (bm.kind !== "interior" && bm.kind !== "roof" &&
+        bm.kind !== "headliner" && bm.kind !== "windowFrame" &&
+        (bm.damage >= 1 || strain > breakLim || strain < -breakLim * 1.8 ||
+         d > bm.orig * 2.05)){   // overstretched past saving: it tears, not sheets
       bm.dead = true; st.broken++; st.breaksThisFrame++;
       var kBeam = bm.kind === "rail" ? 520000 : bm.kind === "ring" ? 420000 :
                   bm.kind === "diamond" ? 240000 : isSkin ? 90000 : 300000;
@@ -4846,6 +4929,9 @@ function physicsStep(st, inp, h){
       var pRate = isLink ? 0.020 :
                   bm.kind === "prop" ? 0.018 * (1.3 - (st.flight ? clamp(st.flight.throttle,0,1) : 0)) :
                   bm.kind === "wing" ? 0.0025 :
+                  bm.kind === "roof" ? 0.0030 :
+                  bm.kind === "windowFrame" ? 0.0014 :
+                  bm.kind === "headliner" ? 0.0045 :
                   bm.kind === "powertrain" || bm.kind === "mount" ? 0.006 :
                   st.vehicle.twoWheel ? 0.010 :
                   bm.kind === "wheelWell" ? 0.004 : isSkin ? 0.007 :
@@ -4853,6 +4939,9 @@ function physicsStep(st, inp, h){
       var pMin  = isLink ? 0.80 :
                   bm.kind === "prop" ? 0.45 :
                   bm.kind === "wing" ? 0.90 :
+                  bm.kind === "roof" ? 0.82 :
+                  bm.kind === "windowFrame" ? 0.92 :
+                  bm.kind === "headliner" ? 0.78 :
                   st.vehicle.twoWheel ? 0.62 :
                   bm.kind === "powertrain" || bm.kind === "mount" ? 0.74 :
                   bm.kind === "wheelWell" ? 0.66 : isSkin ? 0.62 :
@@ -4920,6 +5009,11 @@ function physicsStep(st, inp, h){
     });
     collide(st, boxes, pass === 0, h);
   }
+  /* vehicle-on-vehicle contact: both lattices take the hit, so
+     the car you run into dents and folds instead of acting as a
+     rigid prop. Interior pieces are ordinary nodes/beams in the
+     other sim, so they crumple with it too. */
+  collideVehicles(st, h);
   /* beam damping (shock absorbers + structure) */
   st.beams.forEach(function(bm){
     if (bm.dead) return;
@@ -4959,7 +5053,167 @@ function physicsStep(st, inp, h){
      lights phased through the tailgate. Ending the step with a
      fresh frame keeps interior, bed, seats and lights exactly
      where the body is, at any speed. */
+  sanitizeSim(st);
   updateFrame(st);
+}
+
+/* A node can only travel so far in one 1/120 s tick. A solver
+   glitch or an exploding constraint used to fling one node (and
+   every panel skinned to it) across the map; clamp non-finite or
+   runaway motion back to the last good state so the body always
+   stays one closed shell. */
+function sanitizeSim(sim){
+  var maxStep = 2.2;
+  sim.nodes.forEach(function(n){
+    var dx = n.p.x - n.q.x, dy = n.p.y - n.q.y, dz = n.p.z - n.q.z;
+    var d = Math.hypot(dx, dy, dz);
+    var bad = !isFinite(n.p.x + n.p.y + n.p.z) ||
+              !isFinite(n.q.x + n.q.y + n.q.z);
+    if (bad){
+      if (isFinite(n.q.x + n.q.y + n.q.z)){
+        n.p.x = n.q.x; n.p.y = n.q.y; n.p.z = n.q.z;
+      } else {
+        n.p.x = sim.center.x; n.p.y = sim.center.y; n.p.z = sim.center.z;
+      }
+      n.q.x = n.p.x; n.q.y = n.p.y; n.q.z = n.p.z;
+      return;
+    }
+    if (d > maxStep){
+      var s = maxStep / d;
+      n.p.x = n.q.x + dx * s;
+      n.p.y = n.q.y + dy * s;
+      n.p.z = n.q.z + dz * s;
+      n.q.x = n.p.x; n.q.y = n.p.y; n.q.z = n.p.z;
+    }
+  });
+}
+
+/* ---------- vehicle vs vehicle ---------- */
+function simExtents(sim){
+  var r = sim.right, f = sim.fwd;
+  var maxLat = 0.62, maxLon = 0.92, minY = 1e9, maxY = -1e9;
+  for (var i = 0; i < 44; i++){
+    var n = sim.nodes[i];
+    if (!n) continue;
+    var dx = n.p.x - sim.center.x, dz = n.p.z - sim.center.z;
+    var lat = dx * r.x + dz * r.z, lon = dx * f.x + dz * f.z;
+    maxLat = Math.max(maxLat, Math.abs(lat));
+    maxLon = Math.max(maxLon, Math.abs(lon));
+    minY = Math.min(minY, n.p.y);
+    maxY = Math.max(maxY, n.p.y);
+  }
+  return { halfW:maxLat + 0.10, halfL:maxLon + 0.12,
+           y0:minY - sim.center.y - 0.05,
+           y1:maxY - sim.center.y + 0.05 };
+}
+function damageVehicleZone(sim, cx, cy, cz, power){
+  var broke = 0, radius = 1.25;
+  sim.beams.forEach(function(bm){
+    if (bm.dead || bm.weld) return;
+    var A = sim.nodes[bm.a].p, B = sim.nodes[bm.b].p;
+    var mx = (A.x + B.x) / 2, my = (A.y + B.y) / 2, mz = (A.z + B.z) / 2;
+    var dx = mx - cx, dy = my - cy, dz = mz - cz;
+    var d = Math.hypot(dx, dy, dz);
+    if (d > radius) return;
+    var hit = power * (1 - d / radius);
+    if (bm.kind === "interior"){
+      /* trim crumples and stays bolted in; it never becomes a
+         loose piece that phases out through the cabin */
+      bm.damage = Math.min(0.85, (bm.damage || 0) + hit * 1.2);
+      bm.rest = Math.max(bm.orig * 0.62, bm.rest * (1 - Math.min(0.20, hit * 0.18)));
+      return;
+    }
+    bm.damage = Math.min(1, (bm.damage || 0) + hit);
+    if (bm.damage >= 1){
+      bm.dead = true; broke++;
+    } else {
+      /* permanent set: the struck zone visibly dents inward */
+      var set = Math.min(0.22, hit * 0.20);
+      bm.rest = Math.max(bm.orig * 0.55, bm.rest * (1 - set));
+    }
+  });
+  if (broke){
+    sim.broken += broke;
+    sim.damageJ = (sim.damageJ || 0) + broke * 380;
+  }
+  return broke;
+}
+function collideVehicles(st, h){
+  var others = st.spawnedSims;
+  if (!others || !others.length) return;
+  others.forEach(function(o){
+    if (!o || o === st || !o.nodes || !o.nodes.length) return;
+    if (o._carHitCool > 0) o._carHitCool = Math.max(0, o._carHitCool - h);
+    var cdx = o.center.x - st.center.x, cdz = o.center.z - st.center.z;
+    if (cdx * cdx + cdz * cdz > 81) return;
+    var dB = simExtents(o), rB = o.right, fB = o.fwd;
+    var best = null, bestPen = 0;
+    /* broad sample of the driven car's nodes against the struck
+       car's oriented footprint */
+    for (var i = 0; i < st.nodes.length; i += 2){
+      var n = st.nodes[i];
+      var px = n.p.x - o.center.x, pz = n.p.z - o.center.z;
+      var lat = px * rB.x + pz * rB.z, lon = px * fB.x + pz * fB.z;
+      var py = n.p.y - o.center.y;
+      if (Math.abs(lat) < dB.halfW && Math.abs(lon) < dB.halfL &&
+          py > dB.y0 && py < dB.y1){
+        var penLat = dB.halfW - Math.abs(lat);
+        var penLon = dB.halfL - Math.abs(lon);
+        var pen = Math.min(penLat, penLon);
+        if (pen > bestPen){
+          bestPen = pen;
+          best = { node:i, lat:lat, lon:lon, y:n.p.y,
+                   penLat:penLat, penLon:penLon };
+        }
+      }
+    }
+    if (!best || bestPen < 0.004) return;
+    if (o._carHitCool > 0) return;
+    o._carHitCool = 0.20;
+    var useLat = best.penLat <= best.penLon;
+    var sLat = best.lat >= 0 ? 1 : -1, sLon = best.lon >= 0 ? 1 : -1;
+    var nx = useLat ? rB.x * sLat : fB.x * sLon;
+    var nz = useLat ? rB.z * sLat : fB.z * sLon;
+    var relx = st.vel.x - o.vel.x, relz = st.vel.z - o.vel.z;
+    var closing = Math.abs(relx * nx + relz * nz);
+    var speed = Math.hypot(relx, relz);
+    if (speed < 0.35 && closing < 0.35) return;
+    var cp = st.nodes[best.node].p;
+    var push = Math.min(0.20, bestPen * 0.55 + 0.008);
+    var kick = Math.min(1.6, closing * 0.055);
+    /* separate the driven car's contact patch */
+    for (var ai = 0; ai < st.nodes.length; ai++){
+      var an = st.nodes[ai];
+      var ax = an.p.x - cp.x, ay = an.p.y - cp.y, az = an.p.z - cp.z;
+      var ar2 = ax * ax + ay * ay + az * az;
+      if (ar2 > 1.69) continue;
+      var aw = 1 - Math.sqrt(ar2) / 1.3;
+      an.p.x += nx * push * aw; an.p.z += nz * push * aw;
+      an.q.x -= nx * kick * aw; an.q.z -= nz * kick * aw;
+      an.hitSpeed = Math.max(an.hitSpeed || 0, closing);
+    }
+    /* and push the struck car's matching patch the other way, so
+       both shells fold at the shared contact, not just the player */
+    for (var bi = 0; bi < o.nodes.length; bi++){
+      var bn = o.nodes[bi];
+      var bx = bn.p.x - cp.x, by = bn.p.y - cp.y, bz = bn.p.z - cp.z;
+      var br2 = bx * bx + by * by + bz * bz;
+      if (br2 > 1.69) continue;
+      var bw = 1 - Math.sqrt(br2) / 1.3;
+      bn.p.x -= nx * push * bw; bn.p.z -= nz * push * bw;
+      bn.q.x += nx * kick * bw; bn.q.z += nz * kick * bw;
+      bn.hitSpeed = Math.max(bn.hitSpeed || 0, closing);
+    }
+    var power = clamp(closing * 0.075, 0.08, 1.30);
+    var bA = damageVehicleZone(st, cp.x, cp.y, cp.z, power);
+    var bB = damageVehicleZone(o, cp.x, cp.y, cp.z, power * 0.95);
+    st.impactThisFrame = Math.max(st.impactThisFrame, closing);
+    o.impactThisFrame = Math.max(o.impactThisFrame || 0, closing);
+    o.spawnGrace = Math.max(o.spawnGrace || 0, 1.2);
+    if (closing > 3 && st.events.length < 8)
+      st.events.push("Collision — " + (bA + bB) + " beams buckled");
+    spawnImpact(st, cp.x, cp.y, cp.z, Math.min(6, 1 + closing * 0.5));
+  });
 }
 
 function collide(st, boxes, firstPass, h){
@@ -5163,9 +5417,16 @@ function updateBarrels(st, h){
 }
 
 function damagePercent(st){
-  var plastic = 0;
-  st.beams.forEach(function(bm){ plastic += Math.abs(bm.rest-bm.orig)/bm.orig + (bm.damage || 0) * 0.6; });
-  plastic /= st.beams.length;
+  var plastic = 0, valid = 0;
+  st.beams.forEach(function(bm){
+    /* a few tie beams weld coincident grid nodes (orig 0). They
+       carry no strain and must not poison the damage average
+       with a 0/0 - that used to print NaN% on the HUD. */
+    if (!isFinite(bm.orig) || bm.orig <= 0 || !isFinite(bm.rest)) return;
+    plastic += Math.abs(bm.rest-bm.orig)/bm.orig + (bm.damage || 0) * 0.6;
+    valid++;
+  });
+  plastic /= Math.max(1, valid);
   var detached = st.parts.filter(function(p){ return p.detached; }).length +
                  st.wheels.filter(function(w){ return !w.attached; }).length;
   var glassDmg = 0;
@@ -5177,8 +5438,9 @@ function damagePercent(st){
                (1 - w.health.lowerArm) * 1.2 + (1 - w.health.upperArm) * 1.0 +
                (1 - w.health.tieRod) * 1.0 + (1 - w.health.arbLink) * 0.5;
   });
-  return Math.min(100, st.broken/st.beams.length*260 + plastic*470 +
+  var total = Math.min(100, st.broken/st.beams.length*260 + plastic*470 +
                        detached*3.5 + glassDmg + tireDmg + suspDmg);
+  return isFinite(total) ? total : 0;
 }
 function carLength(st){
   var min = 1e9, max = -1e9;
@@ -5694,7 +5956,7 @@ makeSign("BARRELS", "plow through", 28, 12, Math.PI, "#d8540a");
 makeSign("TERRAIN", "dirt hills + gravel", -34, 14, Math.PI, "#7a5c3e");
 makeSign("WALL RUN", "crash test straight", 11, -66, Math.PI, "#e5382b");
 makeSign("CAR CRUSHER", "get out - press the green button", 56, -80, Math.PI, "#e5382b");
-makeSign("CRASH TESTS", "frontal - side - pole - roof - drop - rollover", 61, -57, Math.PI, "#f5b301");
+makeSign("CRASH TESTS", "frontal - side - pole - roof - drop - rollover", 69.2, -57, Math.PI, "#f5b301");
 
 /* ===== stationary crusher + crash-test facility rigs =====
    Fixed machines bolted to the east apron. The press plates and
@@ -6527,7 +6789,10 @@ function updateBodyColors(){
      colour (no dark bar/band across it) and the far side is only
      a whisper darker, so no seam shows where panels connect    */
   bodyPalette = { paint:new THREE.Color(st.vehicle.paint),
-                  paintDark:new THREE.Color(st.vehicle.paint).multiplyScalar(0.94),
+                  /* near-identical shade: end caps and pillars must
+                     read as the same continuous paint as the flank,
+                     not as a darker panel edge (visible seam) */
+                  paintDark:new THREE.Color(st.vehicle.paint).multiplyScalar(0.992),
                   glass:new THREE.Color(0x2e4a56),
                   roof:new THREE.Color(st.vehicle.paint),
                   seal:new THREE.Color(0x10151a),
@@ -6592,7 +6857,7 @@ function updateBody(){
   _bodyCacheKey = cacheKey;
   /* glass clearly visible yet see-through from the cockpit,
      stronger tint from outside */
-  glassMesh.material.opacity = cameraMode === "interior" ? 0.26 : 0.52;
+  glassMesh.material.opacity = cameraMode === "interior" ? 0.26 : 0.58;
   var detached = {};
   st.parts.forEach(function(part){ if (part.detached) detached[part.name] = true; });
   /* Shaping offsets use car-fixed directions (up / side / fore-aft
@@ -6874,10 +7139,10 @@ function updateBody(){
           (p.section === 10 || p.section === 0)){
         var bg = pg.bumpers[p.section === 10 ? "front" : "rear"];
         if (bg){
-          var colF = 1 + clamp(u, 0, 1) * 4;
-          var rowF = clamp(v, 0, 1) * 2;
+          var colF = clamp(u, 0, 1) * 6;
+          var rowF = clamp(v, 0, 1) * 4;
           var c0 = Math.min(Math.floor(colF), 5), cu = colF - c0;
-          var r0 = Math.min(Math.floor(rowF), 1), ru = rowF - r0;
+          var r0 = Math.min(Math.floor(rowF), 3), ru = rowF - r0;
           [[r0,c0,(1-ru)*(1-cu)],[r0,c0+1,(1-ru)*cu],
            [r0+1,c0,ru*(1-cu)],[r0+1,c0+1,ru*cu]].forEach(function(cfg){
             var bd = bg.disp[cfg[0]][cfg[1]];
@@ -6942,24 +7207,17 @@ function updateBody(){
       uvs[2][0]=u1; uvs[2][1]=v1; uvs[3][0]=u0; uvs[3][1]=v1;
       for (var kk = 0; kk < 6; kk++){
         var k = _quadIdx[kk];
-        var shade = 1;
-        if (!isGlass && isSide){
-          var swS = (p.kind === "upper" && p.corners[0][0] >= 59);
-          var hS = swS ? buv[k][0] : buv[k][1];
-          shade = p.kind === "lower" ?
-            0.82 + 0.24 * Math.sin(Math.PI * (0.10 + 0.80 * hS)) :
-            1.04 - 0.10 * hS;
-        } else if (!isGlass && p.kind === "top"){
-          shade = 0.94 + 0.10 * Math.sin(Math.PI * buv[k][1]);
-        }
-        var vColor = shade === 1 ? color :
-          { r:color.r*shade, g:color.g*shade, b:color.b*shade };
+        /* One flat paint colour across every panel: the old
+           per-height brightness ramp changed value at the belt
+           line and the hood/roof joins, which drew a visible
+           seam along every panel border. Lighting alone now
+           gives the body its form. */
         if (isGlass && !shatteredGlass)
           glassCount = pushVert(target, glassCount, quad[k],
                                 uvs[k][0], uvs[k][1], color);
         else if (!isGlass)
           bodyCount = pushVert(target, bodyCount, quad[k],
-                               uvs[k][0], uvs[k][1], vColor);
+                               uvs[k][0], uvs[k][1], color);
       }
     }
     if (isGlass && !arch && !shatteredGlass){
@@ -6967,8 +7225,12 @@ function updateBody(){
          way around, sampled along each edge with the same
          shaping profile, sitting a few mm proud of the glass so
          it never z-fights and no gap opens between glass, seal
-         and metal on any vehicle. */
-      var sealSegs = 6;
+         and metal on any vehicle. A second, wider backing lip
+         sits just behind the pane edge in body colour: even if a
+         hard hit flexes glass and metal apart for a frame, the
+         opening is closed by overlapping structure instead of
+         showing straight into the cabin. */
+      var sealSegs = 8;
       var edges = [
         function(t){ return [t, 0]; }, function(t){ return [1, t]; },
         function(t){ return [1 - t, 1]; }, function(t){ return [0, 1 - t]; }
@@ -6976,17 +7238,27 @@ function updateBody(){
       edges.forEach(function(edgeFn){
         for (var es = 0; es < sealSegs; es++){
           var uvA = edgeFn(es / sealSegs), uvB = edgeFn((es + 1) / sealSegs);
-          function sealPt(uv, inset){
+          function sealPt(uv, inset, back){
             var uu = uv[0] + (0.5 - uv[0]) * inset;
             var vv = uv[1] + (0.5 - uv[1]) * inset;
             var pt = panelPoint(uu, vv, {x:0,y:0,z:0});
-            pt.x += bnx * 0.007; pt.y += bny * 0.007; pt.z += bnz * 0.007;
+            var off = back ? -0.012 : 0.010;
+            pt.x += bnx * off; pt.y += bny * off; pt.z += bnz * off;
             return pt;
           }
-          var strip = [sealPt(uvA, 0), sealPt(uvB, 0), sealPt(uvB, 0.05),
-                       sealPt(uvA, 0), sealPt(uvB, 0.05), sealPt(uvA, 0.05)];
+          var strip = [sealPt(uvA, 0, false), sealPt(uvB, 0, false),
+                       sealPt(uvB, 0.10, false),
+                       sealPt(uvA, 0, false), sealPt(uvB, 0.10, false),
+                       sealPt(uvA, 0.10, false)];
           for (var sv = 0; sv < 6; sv++)
             bodyCount = pushVert(bodyPos, bodyCount, strip[sv],
+                                 0, 0, bodyPalette.seal);
+          var back = [sealPt(uvA, 0.01, true), sealPt(uvB, 0.01, true),
+                      sealPt(uvB, 0.15, true),
+                      sealPt(uvA, 0.01, true), sealPt(uvB, 0.15, true),
+                      sealPt(uvA, 0.15, true)];
+          for (var bv = 0; bv < 6; bv++)
+            bodyCount = pushVert(bodyPos, bodyCount, back[bv],
                                  0, 0, bodyPalette.seal);
         }
       });
@@ -7015,9 +7287,10 @@ function updateBody(){
   }
   /* smooth-shaded body normals: average face normals at shared
      vertices so panel joins shade as rounded metal, not facets.
-     Below full quality plain face normals keep the main thread
-     free for input instead. */
-  if (typeof qualityLevel !== "undefined" && qualityLevel >= 1){
+     Smoothing runs at full and medium quality; only the lowest
+     (software-rendered) tier falls back to flat face normals to
+     keep the main thread free for input. */
+  if (typeof qualityLevel !== "undefined" && qualityLevel >= 2){
     faceNormals(bodyPos, bodyNorm, bodyCount);
   } else (function smoothBodyNormals(){
     var acc = smoothBodyNormals._acc || (smoothBodyNormals._acc = new Map());
@@ -7125,7 +7398,7 @@ function updatePartMeshes(){
    differs per vehicle (interior anchor dedupe), and sizing
    from the sedan made van/hatchback spawn throw "offset is
    out of bounds" when their extra beams were written. */
-var MAX_XRAY_BEAMS = 3400, MAX_XRAY_NODES = 560;
+var MAX_XRAY_BEAMS = 6000, MAX_XRAY_NODES = 1200;
 var beamGeo = new THREE.BufferGeometry();
 var beamPos = new Float32Array(MAX_XRAY_BEAMS * 2 * 3);
 var beamCol = new Float32Array(MAX_XRAY_BEAMS * 2 * 3);
@@ -9427,8 +9700,65 @@ var interiorParts = {};
   var chrome2 = new THREE.MeshStandardMaterial({color:0xd6dde2, roughness:0.22, metalness:0.9});
   var blackTrim = new THREE.MeshStandardMaterial({color:0x161a1e, roughness:0.65});
   function lensMat(color, emissive, intensity){
-    return new THREE.MeshPhysicalMaterial({color:color, roughness:0.12,
-      metalness:0, clearcoat:1, emissive:emissive, emissiveIntensity:intensity});
+    /* Real clear lens plastic: see-through, glossy and slightly
+       tinted, so the chrome reflector and the bulb behind it are
+       visible through the cover instead of reading as a flat
+       painted box. Each lamp gets its own material instance so
+       damage and brightness stay per-corner. */
+    return new THREE.MeshPhysicalMaterial({color:color, roughness:0.06,
+      metalness:0, clearcoat:1, clearcoatRoughness:0.03,
+      transparent:true, opacity:0.48, depthWrite:false,
+      side:THREE.DoubleSide,
+      emissive:emissive, emissiveIntensity:intensity});
+  }
+  function lampReflector(parent, x, y, z, r, depth, mat){
+    var m = new THREE.Mesh(new THREE.CylinderGeometry(r, r * 0.72,
+      depth, 18, 1, true), mat || chrome2);
+    m.rotation.x = Math.PI / 2;
+    m.position.set(x, y, z);
+    parent.add(m);
+    return m;
+  }
+  function lampBulb(parent, x, y, z, r, mat){
+    var m = new THREE.Mesh(new THREE.SphereGeometry(r, 12, 8), mat);
+    m.position.set(x, y, z);
+    parent.add(m);
+    return m;
+  }
+  var bulbWarm = new THREE.MeshStandardMaterial({color:0xfff4cf,
+    emissive:0xffe7a0, emissiveIntensity:2.4, roughness:0.2});
+  var bulbRed = new THREE.MeshStandardMaterial({color:0xff2d18,
+    emissive:0xff1a08, emissiveIntensity:2.0, roughness:0.25});
+  var bulbAmber = new THREE.MeshStandardMaterial({color:0xff9d1a,
+    emissive:0xff7a00, emissiveIntensity:1.8, roughness:0.25});
+  function addLampCore(mesh, kind, w, h){
+    /* black plastic housing immediately behind the lens - the
+       structural bucket the lens clips onto */
+    box(blackTrim, w + 0.035, h + 0.035, 0.045,
+        0, 0, -0.046, mesh);
+    if (kind === "head"){
+      [-w * 0.26, w * 0.26].forEach(function(x){
+        lampReflector(mesh, x, 0, -0.024, h * 0.40, 0.040, chrome2);
+        lampBulb(mesh, x, 0, -0.006, h * 0.15, bulbWarm);
+      });
+      box(chrome2, w * 0.92, 0.010, 0.012, 0, h * 0.20, -0.004, mesh);
+      /* lens fresnel ribs, glass-clear and very thin */
+      for (var fr = -1; fr <= 1; fr++)
+        box(new THREE.MeshPhysicalMaterial({color:0xffffff,
+          roughness:0.02, transmission:0, transparent:true,
+          opacity:0.22, depthWrite:false}),
+          w * 0.92, 0.008, 0.004, 0, fr * h * 0.24, 0.032, mesh);
+    } else if (kind === "tail"){
+      [-w * 0.30, 0, w * 0.30].forEach(function(x){
+        box(chrome2, 0.010, h * 0.72, 0.012, x, 0, -0.020, mesh);
+        box(bulbRed, 0.030, h * 0.58, 0.010, x, 0, -0.006, mesh);
+      });
+      box(blackTrim, w * 0.94, 0.012, 0.010, 0, h * 0.40, -0.004, mesh);
+    } else {
+      lampReflector(mesh, 0, 0, -0.020, Math.min(w, h) * 0.30, 0.028, chrome2);
+      lampBulb(mesh, 0, 0, -0.006, Math.min(w, h) * 0.16,
+               kind === "indicator" ? bulbAmber : bulbWarm);
+    }
   }
   function crackMark(mesh, z){
     var c = box(new THREE.MeshBasicMaterial({color:0x14181b}),
@@ -9445,22 +9775,101 @@ var interiorParts = {};
     box(blackTrim, w + 0.04, h + 0.04, 0.05, 0, 0, 0.04, mesh);
     return mesh;
   }
+  function headLamp(x){
+    var m = crackMark(box(lensMat(0xf4ecd2, 0xffe9a8, 0.95),
+                          0.36, 0.14, 0.06, x, 0.79, 2.2, details), 0.035);
+    addLampCore(m, "head", 0.36, 0.14);
+    return m;
+  }
+  function tailLamp(x){
+    var m = rearHousing(crackMark(box(lensMat(0x8a130c, 0xd81f10, 0.65),
+                          0.42, 0.12, 0.05, x, 0.84, -2.2, details), -0.03), 0.42, 0.12);
+    addLampCore(m, "tail", 0.42, 0.12);
+    return m;
+  }
+  function headIndicator(x){
+    var m = box(lensMat(0xd97a06, 0xff8c1a, 0.35),
+                0.08, 0.14, 0.06, x, 0.79, 2.2, details);
+    addLampCore(m, "indicator", 0.08, 0.14);
+    return m;
+  }
+  function tailIndicator(x){
+    var m = rearHousing(box(lensMat(0xd97a06, 0xff8c1a, 0.35),
+                0.08, 0.12, 0.05, x, 0.84, -2.2, details), 0.08, 0.12);
+    addLampCore(m, "indicator", 0.08, 0.12);
+    return m;
+  }
+  /* Bumper cover: a continuous curved panel whose centre crown,
+     edge radius and corner wrap match the node/beam bumper grid.
+     It is split into one dense triangulated mesh surface, with
+     rounded rolled lips and small ribs tied visually to that surface,
+     rather than a RoundedBox plus square corner blocks. */
+  function bumperCover(sign){
+    var g = new THREE.Group();
+    var coverMat = new THREE.MeshPhysicalMaterial({color:0x1b2024,
+      roughness:0.36, metalness:0.08, clearcoat:0.35,
+      clearcoatRoughness:0.35});
+
+    var verts=[], faces=[];
+    var nu=12, nv=5;
+    for(var iv=0; iv<=nv; iv++){
+      var v=iv/nv;
+      var y=-0.15+v*0.30;
+      for(var iu=0; iu<=nu; iu++){
+        var u=-1+2*iu/nu;
+        var edge=Math.abs(u);
+        var width=0.85 - 0.045*Math.pow(edge,5);
+        var x=u*width;
+        var face=0.085*(1-edge*edge) + sign*0.018*(edge*edge);
+        var wrap=sign*(0.11*Math.pow(edge,7));
+        var crown=-0.018*Math.pow((v-0.5)*2,2);
+        verts.push(x,y+crown,sign*(0.085+face)+wrap);
+      }
+    }
+    for(var iv=0; iv<nv; iv++) for(var iu=0; iu<nu; iu++){
+      var a=iv*(nu+1)+iu, b=a+1, c=a+(nu+1), d=c+1;
+      faces.push(a,c,b, b,c,d);
+    }
+    var geometry=new THREE.BufferGeometry();
+    var pos=[];
+    faces.forEach(function(f){pos.push(verts[f][0],verts[f][1],verts[f][2]);});
+    geometry.setAttribute('position',new THREE.Float32BufferAttribute(pos,3));
+    geometry.computeVertexNormals();
+    g.add(new THREE.Mesh(geometry,coverMat));
+
+    [-1,1].forEach(function(s){
+      var corner=new THREE.Mesh(new THREE.SphereGeometry(0.075,10,6),coverMat);
+      corner.position.set(s*0.89,-0.13,sign*0.055); corner.scale.set(0.90,0.55,1.65); g.add(corner);
+      box(chrome2,0.015,0.20,0.018,s*0.72,-0.01,sign*0.093,g);
+      for(var rib=-1; rib<=1; rib++)
+        box(blackTrim,0.012,0.16,0.012,
+            s*(0.45+rib*0.04),0.02,sign*0.096,g);
+      if(sign>0){
+        var fl=box(lensMat(0xd9e6ee,0xcfe8ff,0.35),
+                     0.13,0.085,0.035,s*0.50,-0.045,sign*0.094,g);
+        addLampCore(fl,"head",0.13,0.085);
+      }
+    });
+    box(chrome2,0.09,0.10,0.06,0,-0.06,sign*0.098,g);
+    box(blackTrim,0.34,0.105,0.012,0,-0.035,sign*0.094,g);
+    return g;
+  }
   interiorParts.detail = {
     group: details,
     grille: box(blackTrim, 0.92, 0.17, 0.05, 0, 0.68, 2.2, details),
     grilleBars: [0,1,2].map(function(i){
       return box(chrome2, 0.88, 0.022, 0.02, 0, 0.62 + i*0.055, 2.23, details);
     }),
-    headL: crackMark(box(lensMat(0xf4ecd2, 0xffe9a8, 0.95), 0.36, 0.14, 0.06, 0.56, 0.79, 2.2, details), 0.035),
-    headR: crackMark(box(lensMat(0xf4ecd2, 0xffe9a8, 0.95), 0.36, 0.14, 0.06, -0.56, 0.79, 2.2, details), 0.035),
-    headIndL: box(lensMat(0xd97a06, 0xff8c1a, 0.35), 0.08, 0.14, 0.06, 0.78, 0.79, 2.2, details),
-    headIndR: box(lensMat(0xd97a06, 0xff8c1a, 0.35), 0.08, 0.14, 0.06, -0.78, 0.79, 2.2, details),
-    tailL: rearHousing(crackMark(box(lensMat(0x8a130c, 0xd81f10, 0.65), 0.42, 0.12, 0.05, 0.48, 0.84, -2.2, details), -0.03), 0.42, 0.12),
-    tailR: rearHousing(crackMark(box(lensMat(0x8a130c, 0xd81f10, 0.65), 0.42, 0.12, 0.05, -0.48, 0.84, -2.2, details), -0.03), 0.42, 0.12),
-    tailIndL: rearHousing(box(lensMat(0xd97a06, 0xff8c1a, 0.35), 0.08, 0.12, 0.05, 0.78, 0.84, -2.2, details), 0.08, 0.12),
-    tailIndR: rearHousing(box(lensMat(0xd97a06, 0xff8c1a, 0.35), 0.08, 0.12, 0.05, -0.78, 0.84, -2.2, details), 0.08, 0.12),
-    bumperF: box(blackTrim, 1.68, 0.34, 0.09, 0, 0.50, 2.2, details),
-    bumperR: box(blackTrim, 1.68, 0.34, 0.09, 0, 0.50, -2.2, details),
+    headL: headLamp(0.56),
+    headR: headLamp(-0.56),
+    headIndL: headIndicator(0.78),
+    headIndR: headIndicator(-0.78),
+    tailL: tailLamp(0.48),
+    tailR: tailLamp(-0.48),
+    tailIndL: tailIndicator(0.78),
+    tailIndR: tailIndicator(-0.78),
+    bumperF: bumperCover(1),
+    bumperR: bumperCover(-1),
     /* van rear doors: centre seam + handle on the metal bottom
        half where the brake lights are, below the rear glass */
     vanRearSeam: box(blackTrim, 0.025, 1.30, 0.02, 0, 1.10, -2.2, details),
@@ -10587,11 +10996,21 @@ function nodeRestLocal(i){
   }
   function add(name, obj, anchors, pairs, center, opts){
     opts = opts || {};
+    /* Plastic trim (lamp lenses, mirror shells, handles, grille,
+       bumper covers) is brittle: it cracks and splits off much
+       earlier than the steel around it, while the body panels
+       keep their slow metal crumple. The old build treated every
+       attachment as one material, so plastic rode the crash like
+       armour. */
+    var plastic = opts.plastic !== undefined ? opts.plastic :
+      /^(head|tail|headInd|tailInd|mirror|handle|grille|bumper|vanRearHandle)/.test(name);
     attachedParts.push({
       name:name, obj:obj, anchors:anchors, pairs:pairs, center:center,
       primary:opts.primary || "x", lamp:opts.lamp || null,
       baseScale:opts.baseScale || null, outward:opts.outward || [0,0,1],
-      detachAt:opts.detachAt || 0.82,
+      plastic:plastic,
+      detachAt:plastic ? Math.min(opts.detachAt || 0.82, 0.66)
+                       : (opts.detachAt || 0.82),
       damage:0, detached:false, vel:new THREE.Vector3(),
       angVel:new THREE.Vector3(), prevCentroid:null, beams:[],
       restCentroid:null, restOffset:null, restPairLen:null,
@@ -10693,11 +11112,11 @@ function nodeRestLocal(i){
   });
   add("bumperF", det.bumperF, [40,41,42,43], frontPairs,
       function(sec){ return [0, sec[10][3] + 0.07, sec[10][0] + 0.03]; },
-      {outward:[0,0,1], detachAt:0.96,
+      {outward:[0,0,1], detachAt:0.97, plastic:false,
        baseScale:function(sec){ return [sec[10][1] * 2 / 1.68, 1, 1]; }});
   add("bumperR", det.bumperR, [0,1,2,3], rearPairs,
       function(sec){ return [0, sec[0][3] + 0.07, sec[0][0] - 0.03]; },
-      {outward:[0,0,-1], detachAt:0.96,
+      {outward:[0,0,-1], detachAt:0.97, plastic:false,
        baseScale:function(sec){ return [sec[0][1] * 2 / 1.68, 1, 1]; }});
   /* seam + handle stay on the metal bottom half, under the glass */
   add("vanRearSeam", det.vanRearSeam, [0,1,2,3], rearPairs,
@@ -10720,7 +11139,8 @@ function resetAttachedParts(){
     part.obj.rotation.set(0,0,0);
     if (part.obj.userData.crack) part.obj.userData.crack.visible = false;
     if (part.lamp && part.obj.material && part.obj.material.emissiveIntensity !== undefined){
-      part.obj.material.roughness = 0.12;
+      part.obj.material.roughness = 0.06;
+      if (part.obj.material.transparent) part.obj.material.opacity = 0.48;
     }
     var c = {x:0,y:0,z:0};
     part.anchors.forEach(function(ni){
@@ -10738,6 +11158,32 @@ function resetAttachedParts(){
       part.restPairLen[ax] = Math.max(0.05,
         Math.hypot(B.x-A.x, B.y-A.y, B.z-A.z));
     });
+    /* Each lamp has a real four-strut structural cage behind its
+       lens: a centre node tied to the four body anchors it is
+       mounted on. The cage deforms with the nose/tail, shows in
+       X-ray, and holds the clear lens bucket to the body until
+       the impact is hard enough to tear the lamp free. */
+    if (part.lamp && part.lampCageSt !== st){
+      var cp = {x:0,y:0,z:0};
+      part.anchors.forEach(function(ni){
+        var pp = st.nodes[ni].p;
+        cp.x += pp.x; cp.y += pp.y; cp.z += pp.z;
+      });
+      cp.x /= part.anchors.length; cp.y /= part.anchors.length;
+      cp.z /= part.anchors.length;
+      var cageIdx = st.nodes.length;
+      st.nodes.push({ p:{x:cp.x, y:cp.y, z:cp.z},
+                      q:{x:cp.x, y:cp.y, z:cp.z},
+                      r:0.035, invM:1.1,
+                      section: st.nodes[part.anchors[0]].section,
+                      corner:6, grounded:false, contactCool:0, hitSpeed:0,
+                      lampCage:true });
+      part.anchors.forEach(function(ni){
+        st.makeBeam(cageIdx, ni, "lampFrame");
+      });
+      part.lampCage = cageIdx;
+      part.lampCageSt = st;
+    }
     part.beams = st.beams.filter(function(bm){
       return part.anchors.indexOf(bm.a) >= 0 || part.anchors.indexOf(bm.b) >= 0;
     });
@@ -10832,12 +11278,21 @@ function updateAttachedParts(dt, braking){
       var out = part.damage > 0.46;
       part.obj.material.emissiveIntensity =
         out ? 0 : baseI * (1 - part.damage * 0.85);
-      part.obj.material.roughness = 0.12 + part.damage * 0.55;
+      part.obj.material.roughness = 0.06 + part.damage * 0.42;
+      if (part.obj.material.transparent)
+        part.obj.material.opacity = 0.48 * (1 - part.damage * 0.30);
       if (part.obj.userData.crack)
         part.obj.userData.crack.visible = part.damage > 0.16;
     }
     if (part.damage >= part.detachAt){
       part.detached = true;
+      /* brittle plastic lets go with a burst of shards and a
+         clear report; steel trim just folds away */
+      if (part.plastic){
+        spawnImpact(st, part.obj.position.x, part.obj.position.y,
+                    part.obj.position.z, 4.5 + part.damage * 4);
+        st.events.push("Plastic " + part.name + " split off");
+      }
       var cvx = 0, cvy = 0, cvz = 0;
       if (part.prevCentroid && dt > 0.0001){
         cvx = (_ctr.x - part.prevCentroid.x) / dt;
@@ -11456,7 +11911,7 @@ function updateInterior(dt){
     };
     var cur = interiorParts.dashDeformState ||
       (interiorParts.dashDeformState = {x:0,y:0,z:0,rx:0,ry:0,rz:0,sy:1,sz:1});
-    var k = Math.min(1, (dt || 0.016) * 18);
+    var k = Math.min(1, (dt || 0.016) * 30);
     Object.keys(target).forEach(function(key){
       cur[key] += (target[key] - cur[key]) * k;
     });
@@ -11487,16 +11942,42 @@ function updateInterior(dt){
     var org = vehicleLocalOrigin();
     st.interiorPieces.forEach(function(piece){
       var avg = {x:0,y:0,z:0};
+      var lp = [];
       piece.nodes.forEach(function(idx, i){
         var n = st.nodes[idx].p, r = piece.rest[i];
         var v = new THREE.Vector3(n.x - st.center.x, n.y - st.center.y,
                                   n.z - st.center.z).applyQuaternion(invQ);
-        avg.x += v.x - r.x; avg.y += (v.y + org.y) - r.y;
-        avg.z += (v.z + org.z) - r.z;
+        v.y += org.y; v.z += org.z;
+        lp.push(v);
+        avg.x += v.x - r.x; avg.y += v.y - r.y; avg.z += v.z - r.z;
       });
       avg.x /= piece.nodes.length; avg.y /= piece.nodes.length;
       avg.z /= piece.nodes.length;
       avg.mag = Math.hypot(avg.x, avg.y, avg.z);
+      /* local stretch + tilt of this piece from its own nine
+         nodes: this is what keeps the visual dash/seat/console
+         welded to the deforming body instead of drifting on a
+         single smoothed cabin average */
+      function edge(a, b){
+        return Math.hypot(lp[a].x-lp[b].x, lp[a].y-lp[b].y,
+                          lp[a].z-lp[b].z);
+      }
+      function restEdge(a, b){
+        var A = piece.rest[a], B = piece.rest[b];
+        return Math.max(0.02, Math.hypot(B.x-A.x, B.y-A.y, B.z-A.z));
+      }
+      var wNow = (edge(0,1) + edge(3,2)) / 2;
+      var wRest = (restEdge(0,1) + restEdge(3,2)) / 2;
+      var hNow = (edge(0,3) + edge(1,2)) / 2;
+      var hRest = (restEdge(0,3) + restEdge(1,2)) / 2;
+      avg.sx = clamp(wNow / wRest, 0.40, 1.02);
+      avg.sy = clamp(hNow / hRest, 0.40, 1.02);
+      avg.tiltX = clamp((((lp[3].y+lp[2].y) - (lp[0].y+lp[1].y)) /
+                          Math.max(0.02, hNow)), -0.55, 0.55);
+      avg.tiltZ = clamp((((lp[1].y+lp[2].y) - (lp[0].y+lp[3].y)) /
+                          Math.max(0.02, wNow)), -0.55, 0.55);
+      avg.yaw = clamp((((lp[1].z+lp[2].z) - (lp[0].z+lp[3].z)) /
+                        Math.max(0.02, wNow)), -0.45, 0.45);
       interiorDisp[piece.name] = avg;
     });
     interiorParts.interiorDisp = interiorDisp;
@@ -11602,7 +12083,7 @@ function updateInterior(dt){
     var cur = interiorParts[stateKey] ||
       (interiorParts[stateKey] =
         {x:0,y:0,z:0,rx:0,ry:0,rz:0,sx:1,sy:1,sz:1});
-    var k = Math.min(1, (dt || 0.016) * 18);
+    var k = Math.min(1, (dt || 0.016) * 30);
     Object.keys(target).forEach(function(key){
       cur[key] += (target[key] - cur[key]) * k;
     });
@@ -11694,22 +12175,46 @@ function updateInterior(dt){
                             part.rot.z + f.rz);
     });
   })();
-  interiorParts.console.position.set(cabinDeform.x * 0.92,
-    0.62 + cabinDeform.y * 0.92, wheelZ - 0.30 + cabinDeform.z * 0.92);
-  interiorParts.console.rotation.set(cabinDeform.rx * 0.92,
-    cabinDeform.ry * 0.92, cabinDeform.rz * 0.92);
-  interiorParts.console.scale.set(cabinDeform.sx, cabinDeform.sy,
-                                  cabinDeform.sz);
-  interiorParts.armrest.position.set(cabinDeform.x * 0.92,
-    0.79 + cabinDeform.y * 0.92, wheelZ - 0.62 + cabinDeform.z * 0.92);
+  /* Every interior part follows its own node-and-beam piece, not
+     just the average cabin warp: the dash/console/seat panel
+     keeps the exact offset and stretch of the simulated nodes it
+     is welded to, so a hit can fold the seat with the floor
+     instead of sliding the visual box out through the door. The
+     clamps are the final containment guard: no interior piece is
+     allowed past the inner body skin or above the roof, on any
+     vehicle. */
+  var cabinHalf = Math.max(0.34, halfW - 0.16);
+  var consoleD = interiorDisp.console || cabinDeform;
+  var consoleX = clamp(consoleD.x * 0.95,
+                       -(cabinHalf - 0.26), cabinHalf - 0.26);
+  interiorParts.console.position.set(consoleX,
+    0.62 + consoleD.y * 0.95,
+    wheelZ - 0.30 + clamp(consoleD.z * 0.95, -0.30, 0.22));
+  interiorParts.console.rotation.set(
+    cabinDeform.rx * 0.55 + (consoleD.tiltX || 0) * 0.35,
+    cabinDeform.ry * 0.55 + (consoleD.yaw || 0) * 0.35,
+    cabinDeform.rz * 0.55 + (consoleD.tiltZ || 0) * 0.35);
+  interiorParts.console.scale.set(
+    clamp(consoleD.sx || cabinDeform.sx, 0.50, 1.0), cabinDeform.sy,
+    cabinDeform.sz);
+  interiorParts.armrest.position.set(consoleX,
+    0.79 + consoleD.y * 0.95,
+    wheelZ - 0.62 + clamp(consoleD.z * 0.95, -0.30, 0.22));
   interiorParts.armrest.rotation.copy(interiorParts.console.rotation);
   interiorParts.armrest.scale.copy(interiorParts.console.scale);
-  interiorParts.seats[0].position.set(driverX + cabinDeform.x,
-    cabinDeform.y, wheelZ - 0.52 + seatForward + cabinDeform.z);
-  interiorParts.seats[1].position.set(-driverX + cabinDeform.x,
-    cabinDeform.y, wheelZ - 0.52 + seatForward + cabinDeform.z);
-  interiorParts.seats.forEach(function(seat){
-    seat.rotation.set(cabinDeform.rx, cabinDeform.ry, cabinDeform.rz);
+  [0,1].forEach(function(seatI){
+    var seat = interiorParts.seats[seatI];
+    var sd = interiorDisp[seatI === 0 ? "seatLBase" : "seatRBase"] ||
+             cabinDeform;
+    var sx0 = seatI === 0 ? driverX : -driverX;
+    var seatX = clamp(sx0 + sd.x, -(cabinHalf - 0.30), cabinHalf - 0.30);
+    var seatZ = wheelZ - 0.52 + seatForward + sd.z;
+    seatZ = clamp(seatZ, sec[3][0] + 0.20, sec[6][0] - 0.02);
+    seat.position.set(seatX, sd.y, seatZ);
+    seat.rotation.set(
+      cabinDeform.rx * 0.70 + (sd.tiltX || 0) * 0.30,
+      cabinDeform.ry * 0.70 + (sd.yaw || 0) * 0.30,
+      cabinDeform.rz * 0.70 + (sd.tiltZ || 0) * 0.30);
   });
   /* seat height capped so the headrest top stays below the roof
      panel on every vehicle — never poking through the roof */
@@ -11719,6 +12224,11 @@ function updateInterior(dt){
   var seatScaleY = seatScale * cabinDeform.sy;
   interiorParts.seats.forEach(function(seat){
     seat.scale.set(cabinDeform.sx, seatScaleY, cabinDeform.sz);
+    /* final roof guard: the headrest top can never punch up
+       through the roof panel, even when the cabin squashes */
+    var topY = seat.position.y + 1.34 * seat.scale.y;
+    if (topY > roofY - 0.10)
+      seat.position.y -= topY - (roofY - 0.10);
   });
   /* seat supports: stretch each pedestal from the underside of
      the seat base (local y 0.44) down to the cabin floor, with
@@ -11730,7 +12240,7 @@ function updateInterior(dt){
     var sup = seat.userData.support;
     if (!sup) return;
     var topLocal = 0.44,
-        botLocal = (floorY - cabinDeform.y) / seatScaleY;
+        botLocal = (floorY - seat.position.y) / seatScaleY;
     sup.pedestal.scale.y = Math.max(0.02, topLocal - botLocal);
     sup.pedestal.position.y = (topLocal + botLocal) / 2;
     sup.rails.forEach(function(rail){
@@ -14421,6 +14931,42 @@ updateSpawnedVisuals(); updateTankInterior();
 updateAttachedParts(0.016, false);
 window.BeamCrashUI = function(){
   return { cameraMode:cameraMode, vehicleId:vehicleId, gearboxMode:gearboxMode,
+           damage: damagePercent(st),
+           speed: st.speed,
+           simTime: st.time,
+           quality: typeof qualityLevel !== "undefined" ? qualityLevel : -1,
+           frameMs: typeof frameEma !== "undefined" ? frameEma : -1,
+           state: { gasP:+st.gasP.toFixed(2), brakeP:+st.brakeP.toFixed(2),
+             torque:Math.round(st.driveTorque), rpm:Math.round(st.rpm),
+             engine:st.engineOn, gear:st.gearbox.gear,
+             engage:+st.clutchEngagement.toFixed(2),
+             settling:st.settling, grace:+st.spawnGrace.toFixed(2),
+             surface:st.surface, y:+st.center.y.toFixed(2),
+             wheels:st.wheels.map(function(w){
+               var wp = st.nodes[w.node].p;
+               return { att:w.attached, y:+wp.y.toFixed(2),
+                        load:Math.round(w.load || 0),
+                        travel:+(w.travel || 0).toFixed(3),
+                        spin:+(w.omega || 0).toFixed(1) }; }) },
+           pos: { x:st.center.x, z:st.center.z },
+           nearBoxes: (st._nearBoxes || []).map(function(b){
+             return { x0:+b.min.x.toFixed(1), x1:+b.max.x.toFixed(1),
+                      y0:+b.min.y.toFixed(1), y1:+b.max.y.toFixed(1),
+                      z0:+b.min.z.toFixed(1), z1:+b.max.z.toFixed(1) };
+           }),
+           deadSample: st.beams.map(function(bm, i){
+             return bm.dead ? { i:i, kind:bm.kind, zone:bm.zone,
+               a:bm.a, b:bm.b,
+               mx:+((st.nodes[bm.a].p.x+st.nodes[bm.b].p.x)/2).toFixed(2),
+               my:+((st.nodes[bm.a].p.y+st.nodes[bm.b].p.y)/2).toFixed(2),
+               mz:+((st.nodes[bm.a].p.z+st.nodes[bm.b].p.z)/2).toFixed(2) } : null;
+           }).filter(Boolean).slice(0, 12),
+           /* diagnostics: a single non-finite beam length or glass
+              value must not turn the whole HUD into NaN% */
+           beamBad: st.beams.filter(function(bm){
+             return !isFinite(bm.orig) || !isFinite(bm.rest) ||
+                    bm.orig <= 0; }).length,
+           xray: beamLines.visible,
            camZoom:camZoom, camHeight:camHeight, wheelCount:st.wheels.length,
            cameraDist:Math.hypot(camera.position.x - st.center.x,
                                  camera.position.y - st.center.y,
@@ -14515,6 +15061,7 @@ window.BeamCrashUI = function(){
            suspensionTops: suspensionTopInfo,
            wheelWells: wheelWells.map(function(well, wi){
              var w = st.wheels[wi], sim = st.wheelWells[wi];
+             if (!sim) return null;   // bikes/planes/tanks have no car wells
              var ys = sim.rings.liner.map(function(idx){
                return st.nodes[idx].p.y;
              });
@@ -14548,7 +15095,33 @@ window.BeamCrashActions = {
   pressCrush:pressCrushButton, pressRaise:pressRaiseButton,
   startTest:startTest, setScenario:setScenario,
   setVehicle:setVehicle, setGearbox:setGearboxUI, setFourWD:setFourWDUI,
-  setCamera:setCameraMode, togglePanel:togglePanelManual
+  setCamera:setCameraMode, togglePanel:togglePanelManual,
+  /* test hooks: place the car and give it a forward speed without
+     a long drive-up, used by automated crash/structural checks */
+  debugPlace:function(x, z){
+    if (!isFinite(x) || !isFinite(z)) return;
+    var dx = x - st.center.x, dz = z - st.center.z;
+    st.nodes.forEach(function(n){
+      [n.p, n.q].forEach(function(pt){ pt.x += dx; pt.z += dz; });
+    });
+    st.center.x += dx; st.center.z += dz;
+    st.parts.forEach(function(part){ syncPartPose(st, part); });
+    updateFrame(st);
+  },
+  debugImpulse:function(speed){
+    if (!isFinite(speed)) return;
+    var h = 1 / 120;
+    st.nodes.forEach(function(n){
+      n.q.x = n.p.x - st.fwd.x * speed * h;
+      n.q.z = n.p.z - st.fwd.z * speed * h;
+      n.q.y = n.p.y;
+    });
+    st.spawnGrace = 0; st.settling = false;
+  },
+  debugQuality:function(level){
+    if (typeof applyQuality === "function")
+      applyQuality(clamp(level | 0, 0, 2));
+  }
 };
 requestAnimationFrame(animate);
 
