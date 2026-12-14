@@ -1,0 +1,29 @@
+@import url('https://fonts.googleapis.com/css2?family=Barlow+Condensed:wght@600;700;800&family=Inter:wght@700&display=swap');
+:root { color-scheme: dark; }
+* { box-sizing: border-box; }
+html, body { width: 100%; height: 100%; margin: 0; overflow: hidden; background: #171918; font-family: Inter, sans-serif; }
+#game { position: fixed; inset: 0; width: 100%; height: 100%; }
+#hud { position: fixed; left: 38px; right: 38px; top: 28px; display:flex; justify-content:space-between; pointer-events:none; }
+.brand { color:white; font:800 28px/1 'Barlow Condensed'; letter-spacing:-1px; text-shadow:0 2px 12px #0008; }
+.brand span { border:3px solid #eaf03a; padding:2px 7px 3px 8px; }
+.brand b { color:#eaf03a; padding-left:7px; }
+.stats { display:flex; gap:10px; }
+.stats div { width:104px; height:68px; padding:8px 10px; background:linear-gradient(135deg,#191d1de8,#0c0e0eed); border:1px solid #ffffff18; border-radius:5px; clip-path:polygon(7px 0,100% 0,100% calc(100% - 7px),calc(100% - 7px) 100%,0 100%,0 7px); }
+.stats small { display:block; color:#aab1ad; font:700 9px 'Barlow Condensed'; letter-spacing:1.5px; }
+.stats strong { color:#fff; font:800 34px/38px 'Barlow Condensed'; }
+.stats em { color:#eaf03a; font:700 9px 'Barlow Condensed'; font-style:normal; margin-left:4px; }
+#challenge { position:fixed; left:38px; top:118px; color:white; text-shadow:0 2px 8px #0008; }
+.tag { display:inline-block; background:#eaf03a; color:#171918; padding:4px 8px 3px; font:800 10px 'Barlow Condensed'; letter-spacing:1px; transform:skew(-8deg); }
+#challenge h2 { margin:7px 0 2px; font:800 29px 'Barlow Condensed'; letter-spacing:.5px; }
+#challenge p { margin:0; color:#cbd1cd; font-size:11px; }
+#controls { display:none; position:fixed; left:14px; right:14px; bottom:22px; justify-content:space-between; pointer-events:none; }
+.control { width:74px; height:74px; border:1px solid #ffffff30; border-radius:50%; background:#1116; backdrop-filter:blur(5px); display:flex; flex-direction:column; align-items:center; justify-content:center; pointer-events:auto; color:white; touch-action:none; user-select:none; }
+.control span { font:800 38px/34px 'Barlow Condensed'; }
+.control small { font:800 8px 'Barlow Condensed'; letter-spacing:1px; }
+.control.main { width:86px; height:86px; background:#eaf03acc; color:#111; border:0; }
+.control.active { transform:scale(.92); background:#eaf03aff; }
+#restart { position:fixed; right:38px; bottom:30px; color:#d7dcd8; font:800 11px 'Barlow Condensed'; letter-spacing:1px; cursor:pointer; }
+#restart small { margin-left:6px; border:1px solid #ffffff55; border-radius:3px; padding:3px 6px; }
+#cameraMode { position:fixed; right:38px; bottom:58px; color:#fff; background:#1119; border:1px solid #ffffff20; border-radius:3px; padding:6px 9px; font:800 9px 'Barlow Condensed'; letter-spacing:1px; cursor:pointer; }
+#impactFlash { position:fixed; inset:0; opacity:0; pointer-events:none; background:radial-gradient(circle,transparent 20%,#ff502b66 100%); transition:opacity .12s; }
+@media (max-width:700px),(pointer:coarse) { #controls { display:flex; } #restart { bottom:112px; } #cameraMode { bottom:140px; } #challenge { top:90px; left:18px; } #hud { left:18px; right:18px; top:14px; } .stats div { width:78px; height:58px; } .stats strong { font-size:28px; } }
