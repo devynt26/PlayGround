@@ -1,0 +1,33 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no" />
+  <title>CrashLab</title>
+  <link rel="stylesheet" href="./src/style.css" />
+</head>
+<body>
+  <canvas id="game"></canvas>
+  <div id="hud">
+    <div class="brand"><span>CRASH</span><b>LAB</b></div>
+    <div class="stats">
+      <div><small>SPEED</small><strong id="speed">0</strong><em>KM/H</em></div>
+      <div><small>DAMAGE</small><strong id="damage">0</strong><em>%</em></div>
+    </div>
+  </div>
+  <div id="challenge">
+    <div class="tag">TEST 01</div>
+    <h2 id="challengeTitle">JUMP THE GAP</h2>
+    <p id="challengeText">Gain speed and hit the ramp!</p>
+  </div>
+  <div id="controls">
+    <div class="control" data-key="a"><span>‹</span><small>STEER</small></div>
+    <div class="control main" data-key="w"><span>▲</span><small>THROTTLE</small></div>
+    <div class="control" data-key="d"><span>›</span><small>STEER</small></div>
+  </div>
+  <div id="restart">RESTART <small>R</small></div>
+  <div id="cameraMode">CHASE</div>
+  <div id="impactFlash"></div>
+  <script type="module" src="./src/game.js"></script>
+</body>
+</html>
