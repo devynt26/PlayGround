@@ -990,10 +990,10 @@ var ZONE_TUNE = {
    washboard) while the asymmetric damper settles the body
    without bouncing; anti-roll bars couple each axle without
    locking one-wheel articulation. */
-var SPRING_K = 13500;        // N/m coil spring per corner
-var SPRING_PROG = 260000;    // N/m^2 progressive rate deep in travel
-var DAMPER_BUMP = 650;       // N/(m/s) damper in compression (softer, no snap)
-var DAMPER_REBOUND = 1450;   // N/(m/s) damper in rebound (firmer)
+var SPRING_K = 14200;        // N/m coil spring per corner
+var SPRING_PROG = 280000;    // N/m^2 progressive rate deep in travel
+var DAMPER_BUMP = 760;       // N/(m/s) damper in compression (firm, controlled)
+var DAMPER_REBOUND = 1680;   // N/(m/s) damper in rebound (firm, reduces bounce)
 var SPRING_PRELOAD = 0.49;   // m of preload: lifted ride height on every vehicle, tires clear of the fenders, belly clear of the ground in a turn
 var BUMP_TRAVEL = 0.54;      // m compression before bump stop (deep in travel only, never at ride height)
 var BUMP_STOP_K = 82000;     // N/m rubber bump stop (progressive, below)
@@ -9700,16 +9700,55 @@ var interiorParts = {};
   var chrome2 = new THREE.MeshStandardMaterial({color:0xd6dde2, roughness:0.22, metalness:0.9});
   var blackTrim = new THREE.MeshStandardMaterial({color:0x161a1e, roughness:0.65});
   function lensMat(color, emissive, intensity){
-    /* Real clear lens plastic: see-through, glossy and slightly
-       tinted, so the chrome reflector and the bulb behind it are
-       visible through the cover instead of reading as a flat
-       painted box. Each lamp gets its own material instance so
-       damage and brightness stay per-corner. */
-    return new THREE.MeshPhysicalMaterial({color:color, roughness:0.06,
-      metalness:0, clearcoat:1, clearcoatRoughness:0.03,
-      transparent:true, opacity:0.48, depthWrite:false,
+    /* Clear, sealed polycarbonate lens. It remains transparent so
+       reflectors and bulbs stay visible, but depthWrite and its
+       opaque gasket/body prevent the flat/ghosted slab appearance
+       of a painted transparent box. */
+    return new THREE.MeshPhysicalMaterial({color:color, roughness:0.055,
+      metalness:0, clearcoat:1, clearcoatRoughness:0.025,
+      transparent:true, opacity:0.72, transmission:0.18,
+      thickness:0.012, ior:1.49, depthWrite:true,
       side:THREE.DoubleSide,
       emissive:emissive, emissiveIntensity:intensity});
+  }
+  function curvedLampShell(parent, w, h, d, colorMat, signZ, kind){
+    /* Closed, curved polycarbonate shell backed by an opaque plastic
+       bucket and an elastic seal. The convex front is genuinely
+       surfaced rather than a transparent box with a flat face. */
+    var g = new THREE.Group(); parent.add(g);
+    var verts=[], faces=[];
+    var nu=8, nv=4;
+    for(var iv=0; iv<=nv; iv++){
+      var v=-1+2*iv/nv;
+      for(var iu=0; iu<=nu; iu++){
+        var u=-1+2*iu/nu;
+        var edge=Math.abs(u), yedge=Math.abs(v);
+        var crown=(1-edge*edge)*(1-yedge*yedge);
+        verts.push(u*w*0.50,
+                   v*h*0.50,
+                   signZ*(d*0.12+d*0.88*crown));
+      }
+    }
+    for(var iv=0; iv<nv; iv++) for(var iu=0; iu<nu; iu++){
+      var a=iv*(nu+1)+iu, b=a+1, c=a+(nu+1), dIndex=c+1;
+      faces.push(a,c,b, b,c,dIndex);
+    }
+    var geo=new THREE.BufferGeometry(), pos=[];
+    faces.forEach(function(f){pos.push(verts[f][0],verts[f][1],verts[f][2]);});
+    geo.setAttribute('position',new THREE.Float32BufferAttribute(pos,3));
+    geo.computeVertexNormals();
+    g.add(new THREE.Mesh(geo,colorMat));
+
+    /* Opaque bucket, rear rim and circumferential seal. */
+    box(blackTrim,w*0.96,h*0.96,d*0.62,0,0,-signZ*d*0.52,g);
+    var rimMat=new THREE.MeshStandardMaterial({color:0x090b0d,roughness:0.72,metalness:0.05});
+    box(rimMat,w*1.03,h*0.055,d*0.16,0,h*0.48,-signZ*d*0.38,g);
+    box(rimMat,w*1.03,h*0.055,d*0.16,0,-h*0.48,-signZ*d*0.38,g);
+    box(rimMat,w*0.055,h*0.90,d*0.16,w*0.49,0,-signZ*d*0.38,g);
+    box(rimMat,w*0.055,h*0.90,d*0.16,-w*0.49,0,-signZ*d*0.38,g);
+    g.userData.lampKind=kind;
+    g.userData.lensMat=colorMat;
+    return g;
   }
   function lampReflector(parent, x, y, z, r, depth, mat){
     var m = new THREE.Mesh(new THREE.CylinderGeometry(r, r * 0.72,
@@ -9772,30 +9811,41 @@ var interiorParts = {};
      rear panel instead of phasing through it; the housing rides
      with the lens on its anchor nodes, even at speed */
   function rearHousing(mesh, w, h){
-    box(blackTrim, w + 0.04, h + 0.04, 0.05, 0, 0, 0.04, mesh);
+    /* The rear bucket is sealed and black only in the depth around
+       the bulb/reflector.  It must not cover the clear lens face;
+       curvedLampShell already supplies the opaque rear and rim. */
+    box(blackTrim, w * 0.96, h * 0.96, 0.018,
+        0, 0, -0.038, mesh);
     return mesh;
   }
   function headLamp(x){
-    var m = crackMark(box(lensMat(0xf4ecd2, 0xffe9a8, 0.95),
-                          0.36, 0.14, 0.06, x, 0.79, 2.2, details), 0.035);
+    var g = curvedLampShell(details, 0.36, 0.14, 0.06,
+                            lensMat(0xf4ecd2, 0xffe9a8, 0.95), 1, "head");
+    g.position.set(x, 0.79, 2.2);
+    var m = crackMark(g, 0.035);
     addLampCore(m, "head", 0.36, 0.14);
     return m;
   }
   function tailLamp(x){
-    var m = rearHousing(crackMark(box(lensMat(0x8a130c, 0xd81f10, 0.65),
-                          0.42, 0.12, 0.05, x, 0.84, -2.2, details), -0.03), 0.42, 0.12);
+    var g = curvedLampShell(details, 0.42, 0.12, 0.05,
+                            lensMat(0x8a130c, 0xd81f10, 0.65), -1, "tail");
+    g.position.set(x, 0.84, -2.2);
+    var m = rearHousing(crackMark(g, -0.03), 0.42, 0.12);
     addLampCore(m, "tail", 0.42, 0.12);
     return m;
   }
   function headIndicator(x){
-    var m = box(lensMat(0xd97a06, 0xff8c1a, 0.35),
-                0.08, 0.14, 0.06, x, 0.79, 2.2, details);
-    addLampCore(m, "indicator", 0.08, 0.14);
-    return m;
+    var g = curvedLampShell(details, 0.08, 0.14, 0.06,
+                            lensMat(0xd97a06, 0xff8c1a, 0.35), 1, "indicator");
+    g.position.set(x, 0.79, 2.2);
+    addLampCore(g, "indicator", 0.08, 0.14);
+    return g;
   }
   function tailIndicator(x){
-    var m = rearHousing(box(lensMat(0xd97a06, 0xff8c1a, 0.35),
-                0.08, 0.12, 0.05, x, 0.84, -2.2, details), 0.08, 0.12);
+    var g = curvedLampShell(details, 0.08, 0.12, 0.05,
+                            lensMat(0xd97a06, 0xff8c1a, 0.35), -1, "indicator");
+    g.position.set(x, 0.84, -2.2);
+    var m = rearHousing(g, 0.08, 0.12);
     addLampCore(m, "indicator", 0.08, 0.12);
     return m;
   }
@@ -9845,8 +9895,9 @@ var interiorParts = {};
         box(blackTrim,0.012,0.16,0.012,
             s*(0.45+rib*0.04),0.02,sign*0.096,g);
       if(sign>0){
-        var fl=box(lensMat(0xd9e6ee,0xcfe8ff,0.35),
-                     0.13,0.085,0.035,s*0.50,-0.045,sign*0.094,g);
+        var fl=curvedLampShell(g,0.13,0.085,0.035,
+                               lensMat(0xd9e6ee,0xcfe8ff,0.35),1,"head");
+        fl.position.set(s*0.50,-0.045,sign*0.094);
         addLampCore(fl,"head",0.13,0.085);
       }
     });
@@ -11130,6 +11181,29 @@ function nodeRestLocal(i){
                              sec[0][0] - 0.07]; },
       {outward:[0,0,-1], detachAt:0.97});
 })();
+/* Lamp lenses live inside a sealed shell group, so the lens
+   material is stored on the group instead of read from obj.material
+   (a group has no material and used to throw here). */
+function lensMaterialOf(obj){
+  if (obj && obj.userData && obj.userData.lensMat) return obj.userData.lensMat;
+  if (obj && obj.material && obj.material.emissiveIntensity !== undefined)
+    return obj.material;
+  var found = null;
+  if (obj && obj.traverse) obj.traverse(function(child){
+    if (!found && child.material && child.material.emissiveIntensity !== undefined)
+      found = child.material;
+  });
+  return found;
+}
+function forEachLampMaterial(obj, fn){
+  if (!obj) return;
+  var own = lensMaterialOf(obj);
+  if (own) fn(own);
+  if (obj.traverse) obj.traverse(function(child){
+    if (child !== obj && child.material && child.material.emissiveIntensity !== undefined)
+      fn(child.material);
+  });
+}
 function resetAttachedParts(){
   attachedParts.forEach(function(part){
     part.damage = 0; part.detached = false;
@@ -11138,9 +11212,14 @@ function resetAttachedParts(){
     part.obj.visible = true;
     part.obj.rotation.set(0,0,0);
     if (part.obj.userData.crack) part.obj.userData.crack.visible = false;
-    if (part.lamp && part.obj.material && part.obj.material.emissiveIntensity !== undefined){
-      part.obj.material.roughness = 0.06;
-      if (part.obj.material.transparent) part.obj.material.opacity = 0.48;
+    if (part.lamp){
+      forEachLampMaterial(part.obj, function(mat){
+        if (mat.roughness !== undefined) mat.roughness = mat.transparent ? 0.055 : mat.roughness;
+        if (mat.transparent) mat.opacity = mat.userData && mat.userData.restOpacity !== undefined
+          ? mat.userData.restOpacity : 0.72;
+        if (mat.emissiveIntensity !== undefined) mat.emissiveIntensity = mat.userData && mat.userData.restEmissive !== undefined
+          ? mat.userData.restEmissive : mat.emissiveIntensity;
+      });
     }
     var c = {x:0,y:0,z:0};
     part.anchors.forEach(function(ni){
@@ -11272,15 +11351,18 @@ function updateAttachedParts(dt, braking){
     var deform = Math.max(0, 0.95 - Math.min(sx, sy, sz));
     var target = clamp(deform * 1.25 + brokenRatio * 1.15, 0, 1);
     if (target > part.damage) part.damage = target;
-    if (part.lamp && part.obj.material.emissiveIntensity !== undefined){
+    if (part.lamp){
       var baseI = part.lamp === "head" ? 0.95 :
                   part.lamp === "tail" ? (braking ? 2.4 : 0.65) : 0.35;
       var out = part.damage > 0.46;
-      part.obj.material.emissiveIntensity =
-        out ? 0 : baseI * (1 - part.damage * 0.85);
-      part.obj.material.roughness = 0.06 + part.damage * 0.42;
-      if (part.obj.material.transparent)
-        part.obj.material.opacity = 0.48 * (1 - part.damage * 0.30);
+      forEachLampMaterial(part.obj, function(mat){
+        if (mat.emissiveIntensity !== undefined)
+          mat.emissiveIntensity = out ? 0 : baseI * (1 - part.damage * 0.85);
+        if (mat.roughness !== undefined)
+          mat.roughness = mat.transparent ? 0.055 + part.damage * 0.42 : mat.roughness;
+        if (mat.transparent)
+          mat.opacity = 0.72 * (1 - part.damage * 0.30);
+      });
       if (part.obj.userData.crack)
         part.obj.userData.crack.visible = part.damage > 0.16;
     }
@@ -11308,7 +11390,9 @@ function updateAttachedParts(dt, braking){
       var seed = part.name.length * 1.37;
       part.angVel.set(Math.sin(seed) * 4.5, Math.cos(seed * 1.3) * 3.5,
                       Math.sin(seed * 0.7) * 4);
-      if (part.lamp) part.obj.material.emissiveIntensity = 0;
+      if (part.lamp) forEachLampMaterial(part.obj, function(mat){
+        if (mat.emissiveIntensity !== undefined) mat.emissiveIntensity = 0;
+      });
     }
     part.prevCentroid = {x:_ctr.x, y:_ctr.y, z:_ctr.z};
     /* each door handle + mirror rides its own door as it swings,
@@ -15046,9 +15130,14 @@ window.BeamCrashUI = function(){
              return { name:part.name, damage:part.damage,
                       detached:part.detached, scale:part.scaleNow.slice(),
                       pos:part.posNow.toArray(),
-                      emissive:(part.obj.material &&
-                        part.obj.material.emissiveIntensity !== undefined) ?
-                        part.obj.material.emissiveIntensity : null };
+                      emissive:(function(){
+                         var value = null;
+                         if (part.lamp) forEachLampMaterial(part.obj, function(mat){
+                           if (value === null && mat.emissiveIntensity !== undefined)
+                             value = mat.emissiveIntensity;
+                         });
+                         return value;
+                       })() };;
            }),
            pillars: [interiorParts.pillarL.position.toArray(),
                      interiorParts.pillarR.position.toArray()],
