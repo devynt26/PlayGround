@@ -9811,7 +9811,11 @@ var interiorParts = {};
      rear panel instead of phasing through it; the housing rides
      with the lens on its anchor nodes, even at speed */
   function rearHousing(mesh, w, h){
-    box(blackTrim, w + 0.04, h + 0.04, 0.05, 0, 0, 0.04, mesh);
+    /* The rear bucket is sealed and black only in the depth around
+       the bulb/reflector.  It must not cover the clear lens face;
+       curvedLampShell already supplies the opaque rear and rim. */
+    box(blackTrim, w * 0.96, h * 0.96, 0.018,
+        0, 0, -0.038, mesh);
     return mesh;
   }
   function headLamp(x){
@@ -11181,10 +11185,24 @@ function nodeRestLocal(i){
    material is stored on the group instead of read from obj.material
    (a group has no material and used to throw here). */
 function lensMaterialOf(obj){
-  if (obj.userData && obj.userData.lensMat) return obj.userData.lensMat;
-  if (obj.material && obj.material.emissiveIntensity !== undefined)
+  if (obj && obj.userData && obj.userData.lensMat) return obj.userData.lensMat;
+  if (obj && obj.material && obj.material.emissiveIntensity !== undefined)
     return obj.material;
-  return null;
+  var found = null;
+  if (obj && obj.traverse) obj.traverse(function(child){
+    if (!found && child.material && child.material.emissiveIntensity !== undefined)
+      found = child.material;
+  });
+  return found;
+}
+function forEachLampMaterial(obj, fn){
+  if (!obj) return;
+  var own = lensMaterialOf(obj);
+  if (own) fn(own);
+  if (obj.traverse) obj.traverse(function(child){
+    if (child !== obj && child.material && child.material.emissiveIntensity !== undefined)
+      fn(child.material);
+  });
 }
 function resetAttachedParts(){
   attachedParts.forEach(function(part){
@@ -11194,9 +11212,14 @@ function resetAttachedParts(){
     part.obj.visible = true;
     part.obj.rotation.set(0,0,0);
     if (part.obj.userData.crack) part.obj.userData.crack.visible = false;
-    if (part.lamp && part.obj.material && part.obj.material.emissiveIntensity !== undefined){
-      part.obj.material.roughness = 0.055;
-      if (part.obj.material.transparent) part.obj.material.opacity = 0.72;
+    if (part.lamp){
+      forEachLampMaterial(part.obj, function(mat){
+        if (mat.roughness !== undefined) mat.roughness = mat.transparent ? 0.055 : mat.roughness;
+        if (mat.transparent) mat.opacity = mat.userData && mat.userData.restOpacity !== undefined
+          ? mat.userData.restOpacity : 0.72;
+        if (mat.emissiveIntensity !== undefined) mat.emissiveIntensity = mat.userData && mat.userData.restEmissive !== undefined
+          ? mat.userData.restEmissive : mat.emissiveIntensity;
+      });
     }
     var c = {x:0,y:0,z:0};
     part.anchors.forEach(function(ni){
@@ -11328,15 +11351,18 @@ function updateAttachedParts(dt, braking){
     var deform = Math.max(0, 0.95 - Math.min(sx, sy, sz));
     var target = clamp(deform * 1.25 + brokenRatio * 1.15, 0, 1);
     if (target > part.damage) part.damage = target;
-    if (part.lamp && part.obj.material.emissiveIntensity !== undefined){
+    if (part.lamp){
       var baseI = part.lamp === "head" ? 0.95 :
                   part.lamp === "tail" ? (braking ? 2.4 : 0.65) : 0.35;
       var out = part.damage > 0.46;
-      part.obj.material.emissiveIntensity =
-        out ? 0 : baseI * (1 - part.damage * 0.85);
-      part.obj.material.roughness = 0.06 + part.damage * 0.42;
-      if (part.obj.material.transparent)
-        part.obj.material.opacity = 0.48 * (1 - part.damage * 0.30);
+      forEachLampMaterial(part.obj, function(mat){
+        if (mat.emissiveIntensity !== undefined)
+          mat.emissiveIntensity = out ? 0 : baseI * (1 - part.damage * 0.85);
+        if (mat.roughness !== undefined)
+          mat.roughness = mat.transparent ? 0.055 + part.damage * 0.42 : mat.roughness;
+        if (mat.transparent)
+          mat.opacity = 0.72 * (1 - part.damage * 0.30);
+      });
       if (part.obj.userData.crack)
         part.obj.userData.crack.visible = part.damage > 0.16;
     }
@@ -11364,7 +11390,9 @@ function updateAttachedParts(dt, braking){
       var seed = part.name.length * 1.37;
       part.angVel.set(Math.sin(seed) * 4.5, Math.cos(seed * 1.3) * 3.5,
                       Math.sin(seed * 0.7) * 4);
-      if (part.lamp) part.obj.material.emissiveIntensity = 0;
+      if (part.lamp) forEachLampMaterial(part.obj, function(mat){
+        if (mat.emissiveIntensity !== undefined) mat.emissiveIntensity = 0;
+      });
     }
     part.prevCentroid = {x:_ctr.x, y:_ctr.y, z:_ctr.z};
     /* each door handle + mirror rides its own door as it swings,
@@ -15102,9 +15130,14 @@ window.BeamCrashUI = function(){
              return { name:part.name, damage:part.damage,
                       detached:part.detached, scale:part.scaleNow.slice(),
                       pos:part.posNow.toArray(),
-                      emissive:(part.obj.material &&
-                        part.obj.material.emissiveIntensity !== undefined) ?
-                        part.obj.material.emissiveIntensity : null };
+                      emissive:(function(){
+                         var value = null;
+                         if (part.lamp) forEachLampMaterial(part.obj, function(mat){
+                           if (value === null && mat.emissiveIntensity !== undefined)
+                             value = mat.emissiveIntensity;
+                         });
+                         return value;
+                       })() };;
            }),
            pillars: [interiorParts.pillarL.position.toArray(),
                      interiorParts.pillarR.position.toArray()],
