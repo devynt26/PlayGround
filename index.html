@@ -952,7 +952,11 @@ var VEHICLES = {
 VEHICLES.sedan.fender  = { flare:0.055, lip:0.14, width:0.10 };
 VEHICLES.pickup.fender = { flare:0.110, lip:0.19, width:0.18 };
 VEHICLES.van.fender    = { flare:0.070, lip:0.16, width:0.12 };
-VEHICLES.hatch.fender  = { flare:0.085, lip:0.17, width:0.14 };
+/* Hatch: the front haunch is a rounded body shoulder, not a
+   broad race-flare.  Tightening the lip and crown keeps the
+   arch inside the hood-side edge and prevents a hatch fender
+   from projecting past the hood line. */
+VEHICLES.hatch.fender  = { flare:0.052, lip:0.145, width:0.095 };
 VEHICLES.modelt.fender = { flare:0.130, lip:0.15, width:0.32 };  // full curved metal fender wrapping over the tire, front AND rear
 /* aerodynamic downforce factor per vehicle (BeamNG-style aero) */
 VEHICLES.sedan.downforce = 0.35; VEHICLES.pickup.downforce = 0.15;
@@ -8591,9 +8595,25 @@ function updateWheelWells(){
       var lat = (pt.x - st.center.x) * st.right.x +
                 (pt.z - st.center.z) * st.right.z;
       var sgn = lat >= 0 ? 1 : -1;
-      return { x:pt.x - sgn * st.right.x * fWidth,
-               y:pt.y - 0.015,
-               z:pt.z - sgn * st.right.z * fWidth };
+      var hatchWidth = st.vehicleId === "hatch" ?
+                       Math.min(fWidth, 0.098) : fWidth;
+      var out = {
+        x:pt.x - sgn * st.right.x * hatchWidth,
+        y:pt.y - (st.vehicleId === "hatch" ? 0.028 : 0.015),
+        z:pt.z - sgn * st.right.z * hatchWidth
+      };
+      /* On the hatch, the front crown must remain beneath the
+         hood-side body line.  Clamp only the crown points, never
+         the deformable ring itself, so crash folding is preserved. */
+      if (st.vehicleId === "hatch" && w && w.front){
+        var hoodSide = st.vehicle.track * 0.60;
+        var crownLat = (out.x - st.center.x) * st.right.x +
+                       (out.z - st.center.z) * st.right.z;
+        if (Math.abs(crownLat) > hoodSide)
+          out.x = st.center.x + st.right.x * hoodSide * (crownLat >= 0 ? 1 : -1);
+        out.y = Math.min(out.y, st.sections[7][3] + 0.08);
+      }
+      return out;
     }
     for (var k2 = 0; k2 < WELL_SEG; k2++){
       ci = tri(cp, ci, B[k2], B[k2+1], crownPt(B[k2+1]));
