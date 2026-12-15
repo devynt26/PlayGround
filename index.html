@@ -648,7 +648,7 @@ renderer.domElement.addEventListener("webglcontextrestored", function(){
 
 var scene = new THREE.Scene();
 scene.background = new THREE.Color(0xa8c4d4);
-scene.fog = new THREE.Fog(0xb4c9d4, 110, 340);
+/* No scene fog or cloud layers: keep the background clear and cheap to render. */
 var camera = new THREE.PerspectiveCamera(55, 1.6, 0.1, 600);
 
 scene.add(new THREE.HemisphereLight(0xdcecf5, 0x4a4a42, 0.95));
@@ -674,18 +674,8 @@ function makeTexture(w, h, draw){
     renderer.capabilities.getMaxAnisotropy() || 1);
   return t;
 }
-var asphaltTex = makeTexture(256, 256, function(g){
-  g.fillStyle = "#33373b"; g.fillRect(0,0,256,256);
-  for (var i = 0; i < 5200; i++){
-    var v = 38 + Math.random() * 42;
-    g.fillStyle = "rgb(" + v + "," + (v+3) + "," + (v+7) + ")";
-    g.fillRect(Math.random()*256, Math.random()*256, 1.6, 1.6);
-  }
-});
-asphaltTex.wrapS = asphaltTex.wrapT = THREE.RepeatWrapping;
-asphaltTex.repeat.set(46, 46);
-
-/* gradient sky dome with a soft horizon haze */
+/* Lightweight gradient sky dome; no procedural clouds or atmospheric fog. */
+var skyDome = null;
 (function(){
   var skyTex = makeTexture(64, 512, function(g, w, h){
     var gr = g.createLinearGradient(0, 0, 0, h);
@@ -693,9 +683,10 @@ asphaltTex.repeat.set(46, 46);
     gr.addColorStop(0.72, "#c3d5dd"); gr.addColorStop(1, "#dde4e2");
     g.fillStyle = gr; g.fillRect(0, 0, w, h);
   });
-  var sky = new THREE.Mesh(new THREE.SphereGeometry(420, 24, 14),
-    new THREE.MeshBasicMaterial({map:skyTex, side:THREE.BackSide, fog:false}));
-  scene.add(sky);
+  skyDome = new THREE.Mesh(new THREE.SphereGeometry(420, 24, 14),
+    new THREE.MeshBasicMaterial({map:skyTex, side:THREE.BackSide, fog:false,
+                                 depthWrite:false}));
+  scene.add(skyDome);
 })();
 /* fine grain textures: asphalt aggregate, concrete, paint flake */
 function grainTexture(base, flecks, n, size){
@@ -15178,6 +15169,7 @@ function animate(now){
     sun.position.set(center.x + 34, 48, center.z - 18);
     sun.target.position.set(center.x, center.y, center.z);
 
+    if (skyDome) skyDome.position.copy(camera.position);
     renderer.render(scene, camera);
   } catch(err){
     var box = document.getElementById("errBox");
