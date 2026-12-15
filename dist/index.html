@@ -361,6 +361,10 @@
   .grab-toggle{width:100%;border:1px solid var(--line);background:var(--panel2);color:var(--ink);
     padding:10px 14px;font-weight:700;font-size:15.5px;border-radius:3px;text-align:left}
   .grab-toggle[aria-pressed="true"]{background:var(--hazard);color:#14181b;border-color:#14181b}
+  .tuning-grid{display:grid;grid-template-columns:1fr 1fr;gap:8px 14px}
+  .tuning-grid label{display:grid;grid-template-columns:minmax(110px,1fr) 110px;gap:8px;align-items:center;font-size:12px;color:var(--muted)}
+  .tuning-grid input{width:100%;accent-color:var(--accent)}
+  @media (max-width:640px){.tuning-grid{grid-template-columns:1fr}}
   @media (max-width:640px) and (orientation:portrait){
     /* every vehicle button reachable in portrait: rows wrap
        inside the card and the card itself scrolls vertically */
@@ -508,6 +512,21 @@
     <button class="btn" id="btnSlow" aria-pressed="false">Slow-mo</button>
     <button class="btn" id="btnXray" aria-pressed="true">Beam X-ray</button>
     <button class="btn" id="btnSound" aria-pressed="true">Sound</button>
+  </div>
+  <div class="test-panel" aria-label="Live suspension and motor tuning">
+    <div class="row">
+      <h3>Live tuning</h3>
+      <button class="btn" id="btnTuneReset">Reset tuning</button>
+    </div>
+    <div class="tuning-grid">
+      <label>Spring <input id="tuneSpring" type="range" min="7000" max="22000" step="500" value="14200"></label>
+      <label>Preload <input id="tunePreload" type="range" min="0.32" max="0.70" step="0.01" value="0.49"></label>
+      <label>Bump <input id="tuneBump" type="range" min="300" max="1400" step="25" value="760"></label>
+      <label>Rebound <input id="tuneRebound" type="range" min="800" max="3000" step="50" value="1680"></label>
+      <label>Front ARB <input id="tuneArbF" type="range" min="3000" max="18000" step="500" value="9500"></label>
+      <label>Rear ARB <input id="tuneArbR" type="range" min="3000" max="18000" step="500" value="11000"></label>
+      <label>Motor torque <input id="tuneTorque" type="range" min="120" max="2400" step="20" value="1020"></label>
+    </div>
   </div>
   <div class="test-panel" aria-label="Crash-test facility">
     <div class="row">
@@ -5361,9 +5380,10 @@ function collide(st, boxes, firstPass, h){
               nvz = (node.p.z-node.q.z)/h;
           var into = axis < 2 ? Math.abs(nvx) : axis < 4 ? Math.abs(nvy) : Math.abs(nvz);
           if (into > 1.5) node.hitSpeed = Math.max(node.hitSpeed, into);
-          var closing = Math.abs(st.speed);
-          st.impactThisFrame = Math.max(st.impactThisFrame, closing);
-          if (closing > 4 && node.contactCool <= 0){
+          var closing = into;
+          if (closing > 4.5 && m > 0.012 && node.contactCool <= 0 &&
+              Math.abs(st.speed) > 1.2){
+            st.impactThisFrame = Math.max(st.impactThisFrame, closing);
             spawnImpact(st, node.p.x, node.p.y, node.p.z, closing*0.75);
             node.contactCool = 0.3;
           }
@@ -5957,7 +5977,7 @@ makeSign("WATER FORD", "buoyancy - drag - hydroplane", 30, -56, Math.PI, "#2e86c
 makeSign("RAMP JUMP", "full send", -52, -16, Math.PI, "#e85d04");
 makeSign("SKID PAD", "drift circle", 15, -14, Math.PI * 0.85, "#e8e4d8");
 makeSign("BARRELS", "plow through", 28, 12, Math.PI, "#d8540a");
-makeSign("TERRAIN", "dirt hills + gravel", -34, 14, Math.PI, "#7a5c3e");
+makeSign("TRUCK CRAWL", "mild north-west route", -34, 14, Math.PI, "#7a5c3e");
 makeSign("WALL RUN", "crash test straight", 11, -66, Math.PI, "#e5382b");
 makeSign("CAR CRUSHER", "get out - press the green button", 56, -80, Math.PI, "#e5382b");
 makeSign("CRASH TESTS", "frontal - side - pole - roof - drop - rollover", 69.2, -57, Math.PI, "#f5b301");
@@ -6296,33 +6316,6 @@ for (var bz = 16; bz <= 44; bz += 9.3){ cone(16.5, bz); cone(41.5, bz); }
       min:{x:sp[0]-r, y:gy-0.2, z:sp[1]-r},
       max:{x:sp[0]+r, y:gy + 2.2 * sp[2], z:sp[1]+r} });
   });
-})();
-
-/* distant skyline outside the perimeter */
-(function(){
-  var seed = 7;
-  function rnd(){ seed = (seed * 16807) % 2147483647; return seed / 2147483647; }
-  var bTex = makeTexture(128, 256, function(g, w, h){
-    g.fillStyle = "#aeb8bc"; g.fillRect(0,0,w,h);
-    for (var y = 10; y < h-14; y += 22) for (var x = 8; x < w-12; x += 20){
-      g.fillStyle = Math.random() < 0.24 ? "#d8e2e6" : "#5d707c";
-      g.fillRect(x, y, 12, 14);
-    }
-  });
-  var mats = [0x9db2bc, 0xb2bfc4, 0x8ba0ac, 0xc0c8ca].map(function(c){
-    return new THREE.MeshStandardMaterial({map:bTex, color:c, roughness:0.9});
-  });
-  for (var i = 0; i < 44; i++){
-    var ang = i / 44 * Math.PI * 2 + rnd() * 0.1;
-    var rad = 150 + rnd() * 70;
-    var w = 12 + rnd() * 18, hgt = 10 + rnd() * 36, d = 12 + rnd() * 14;
-    var b = new THREE.Mesh(new THREE.BoxGeometry(w, hgt, d), mats[i % 4]);
-    b.position.set(Math.cos(ang) * rad, hgt / 2 - 1, 5 + Math.sin(ang) * rad);
-    scene.add(b);
-    EXTRA_COLLIDERS.push({
-      min:{x:b.position.x-w/2, y:-1, z:b.position.z-d/2},
-      max:{x:b.position.x+w/2, y:hgt-1, z:b.position.z+d/2} });
-  }
 })();
 
 /* ================= car rendering, skinned to the nodes ================= */
@@ -13918,6 +13911,34 @@ tapButton(btnSound, function(){
   if (audio) audio.master.gain.value = soundOn ? 0.9 : 0;
 });
 
+/* live suspension and drivetrain tuning */
+(function(){
+  var defaults = {spring:14200, preload:0.49, bump:760, rebound:1680,
+                  arbF:9500, arbR:11000, torque:1020};
+  var controls = [
+    ["tuneSpring","spring",function(v){ SPRING_K=v; }],
+    ["tunePreload","preload",function(v){ SPRING_PRELOAD=v; }],
+    ["tuneBump","bump",function(v){ DAMPER_BUMP=v; }],
+    ["tuneRebound","rebound",function(v){ DAMPER_REBOUND=v; }],
+    ["tuneArbF","arbF",function(v){ ARB_FRONT_K=v; }],
+    ["tuneArbR","arbR",function(v){ ARB_REAR_K=v; }],
+    ["tuneTorque","torque",function(v){ ENGINE_TORQUE=v; }]
+  ];
+  controls.forEach(function(c){
+    var el=document.getElementById(c[0]);
+    if (!el) return;
+    el.addEventListener("input",function(){ c[2](Number(el.value)); });
+  });
+  var reset=document.getElementById("btnTuneReset");
+  if (reset) reset.addEventListener("click",function(){
+    controls.forEach(function(c){
+      var el=document.getElementById(c[0]);
+      if (el){ el.value=defaults[c[1]]; c[2](defaults[c[1]]); }
+    });
+    if (st) st.vehicle.engineTorque=ENGINE_TORQUE;
+  });
+})();
+
 /* proving-ground map overlay */
 var mapOverlay = document.getElementById("mapOverlay");
 var btnMap = document.getElementById("btnMap");
@@ -14095,7 +14116,7 @@ function drawMap(){
     }
   }
   g.fillStyle = "#4c663c"; g.fillRect(0, 0, W, H);              // grass
-  rect(-76, 20, -12, 96, "#7a5c3e", "DIRT HILLS");
+  rect(-76, 20, -12, 96, "#7a5c3e", "TRUCK CRAWL");
   rect(12, 50, 76, 96, "#8d8578", "GRAVEL");
   rect(-12, 28, 14, 90, "#6d5638", "");
   rect(-10, -86, 10, 26, "#3b4045", "");
