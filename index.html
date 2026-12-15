@@ -11132,9 +11132,12 @@ function nodeRestLocal(i){
     add("mirror" + tag, det.mirrors[side > 0 ? 0 : 1],
         [mid+6, mid+7, side > 0 ? 31 : 30, side > 0 ? 29 : 28],
         { x:[30,31], y:side > 0 ? [29,31] : [28,30], z:[mid+6, mid+7] },
-        function(sec){ return [side * (sec[5][1] + 0.04),
-                                Math.min(1.10, sec[5][4] - 0.36), sec[6][0] + 0.12]; },
-        {primary:"z", outward:[side,0.25,0], detachAt:0.84});
+        function(sec){
+          var mirrorX = side * (sec[5][1] + 0.055);
+          var mirrorY = Math.min(sec[5][4] - 0.20, 1.12);
+          return [mirrorX, mirrorY, sec[6][0] + 0.10];
+        },
+        {primary:"z", outward:[side,0.18,0], detachAt:0.84});
     det.handles[side > 0 ? 0 : 1].forEach(function(h, hi){
       add("handle" + tag + hi, h, [mid+4, mid+5, mid+6, side > 0 ? 23 : 22],
           sidePairs(side),
@@ -11146,8 +11149,8 @@ function nodeRestLocal(i){
             var t = clamp((hy - midY) / Math.max(0.05, sec[5][4] - midY), 0, 1);
             var panelHalf = sec[5][1] + 0.035 +
               (sec[5][2] - sec[5][1] - 0.035) * t;
-            return [side * (panelHalf + 0.010), hy,
-              hi === 0 ? sec[5][0] + 0.18 : sec[4][0] + 0.02];
+            var flushOffset = hi === 0 ? sec[5][0] + 0.18 : sec[4][0] + 0.02;
+            return [side * (panelHalf + 0.006), hy, flushOffset];
           },
           {primary:"z", outward:[side,0,0], detachAt:0.96});
     });
@@ -11172,7 +11175,7 @@ function nodeRestLocal(i){
          baseScale:function(sec){ return [1, 1, (sec[7][0] - sec[3][0]) / 2.6]; }});
   });
   add("grille", det.grille, [40,41,42,43], frontPairs,
-      function(sec){ return [0, sec[10][4] - 0.26, sec[10][0] + 0.06]; },
+      function(sec){ return [0, sec[10][4] - 0.26, sec[10][0] + 0.082]; },
       {outward:[0,0,1], detachAt:0.94,
        baseScale:function(sec){ return [sec[10][2] * 1.18 / 0.92, 1, 1]; }});
   det.grilleBars.forEach(function(b, i){
@@ -11182,11 +11185,11 @@ function nodeRestLocal(i){
          baseScale:function(sec){ return [sec[10][2] * 1.14 / 0.88, 1, 1]; }});
   });
   add("bumperF", det.bumperF, [40,41,42,43], frontPairs,
-      function(sec){ return [0, sec[10][3] + 0.07, sec[10][0] + 0.03]; },
+      function(sec){ return [0, sec[10][3] + 0.07, sec[10][0] + 0.052]; },
       {outward:[0,0,1], detachAt:0.97, plastic:false,
        baseScale:function(sec){ return [sec[10][1] * 2 / 1.68, 1, 1]; }});
   add("bumperR", det.bumperR, [0,1,2,3], rearPairs,
-      function(sec){ return [0, sec[0][3] + 0.07, sec[0][0] - 0.03]; },
+      function(sec){ return [0, sec[0][3] + 0.07, sec[0][0] - 0.052]; },
       {outward:[0,0,-1], detachAt:0.97, plastic:false,
        baseScale:function(sec){ return [sec[0][1] * 2 / 1.68, 1, 1]; }});
   /* seam + handle stay on the metal bottom half, under the glass */
@@ -11270,6 +11273,13 @@ function resetAttachedParts(){
       });
       cp.x /= part.anchors.length; cp.y /= part.anchors.length;
       cp.z /= part.anchors.length;
+      /* Cage centers remain just behind the lamp skin, never at the
+         cabin face or at the vehicle origin.  Clamp them onto the local
+         side/front/tail plane by applying the lamp outward basis. */
+      var lampOut = part.outward || [0,0,1];
+      cp.x += lampOut[0] * 0.018;
+      cp.y += lampOut[1] * 0.018;
+      cp.z += lampOut[2] * 0.018;
       var cageIdx = st.nodes.length;
       st.nodes.push({ p:{x:cp.x, y:cp.y, z:cp.z},
                       q:{x:cp.x, y:cp.y, z:cp.z},
@@ -11277,9 +11287,20 @@ function resetAttachedParts(){
                       section: st.nodes[part.anchors[0]].section,
                       corner:6, grounded:false, contactCool:0, hitSpeed:0,
                       lampCage:true });
+      /* A lamp cage is pinned to all four local body corners and
+         triangulated across those corners.  The older centre-only
+         struts could hinge when only one nose/tail frame sheared,
+         so keep a real rim frame and prevent a lens shell from
+         floating between loose anchor nodes. */
       part.anchors.forEach(function(ni){
         st.makeBeam(cageIdx, ni, "lampFrame");
       });
+      for (var ci=0; ci<part.anchors.length; ci++){
+        var niA=part.anchors[ci], niB=part.anchors[(ci+1)%part.anchors.length];
+        st.makeBeam(niA, niB, "lampFrame");
+        if (part.anchors.length===4)
+          st.makeBeam(niA, part.anchors[(ci+2)%4], "lampFrame");
+      }
       part.lampCage = cageIdx;
       part.lampCageSt = st;
     }
