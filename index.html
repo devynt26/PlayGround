@@ -9440,6 +9440,31 @@ var interiorParts = {};
   }
   interiorParts.dash = splitDash(dashMat, 0.30, 0.44, 0.94);
   interiorParts.dashTop = splitDash(trimMat, 0.07, 0.50, 1.10);
+  /* Soft, dash-mounted fabric airbag.  This is a real deformed
+     surface, not a rigid sphere: the 6x5 vertex lattice expands with
+     pressure, damps like cloth, indents when the driver is driven into
+     it, and gradually folds flat instead of popping. */
+  (function(){
+    var airGeo = new THREE.PlaneGeometry(0.44, 0.40, 6, 5);
+    var pos = airGeo.attributes.position;
+    var cols = 7, rows = 6;
+    var airMat = new THREE.MeshStandardMaterial({
+      color:0xdde5e8, roughness:0.72, side:THREE.DoubleSide
+    });
+    var airbag = new THREE.Mesh(airGeo, airMat);
+    airbag.visible = false;
+    airbag.castShadow = true;
+    dashGroup.add(airbag);
+    var rest = [], vel = [];
+    for(var i=0;i<pos.count;i++){
+      rest.push(new THREE.Vector3(pos.getX(i), pos.getY(i), pos.getZ(i)));
+      vel.push(new THREE.Vector3());
+    }
+    interiorParts.airbag = {
+      mesh:airbag, rest:rest, vel:vel, cols:cols, rows:rows,
+      phase:"idle", pressure:0, contact:0, age:0, deployedFor:null
+    };
+  })();
   /* cowl metal bridging dash top forward to the hood line, so
      dash and hood meet with no gap (van especially) */
   var cowl = box(dashMat, 1.56, 0.04, 0.85, 0, 1.12, 1.18, dashGroup);
@@ -12682,6 +12707,88 @@ function updateInterior(dt){
   var dc = updateDriverCrash(dt, {driverX:driverX, wheelY:wheelY,
                                   wheelZ:wheelZ, dashZ:dashZ, halfW:halfW,
                                   seatForward:seatForward});
+  /* Airbag soft-lattice update.  It is intentionally updated after
+     the dash/driver transforms are authoritative, so inflation and
+     impact indentation follow the cabin instead of floating over it. */
+  (function(){
+    var ab = interiorParts.airbag;
+    if (!ab) return;
+    var eligible = !player.onFoot && vehicleId !== "motorcycle" &&
+      vehicleId !== "airplane" && vehicleId !== "tank";
+    if (ab.deployedFor !== st){
+      ab.deployedFor = st; ab.phase = "idle"; ab.pressure = 0;
+      ab.contact = 0; ab.age = 0;
+      ab.mesh.visible = false;
+    }
+    var impact = st.impactThisFrame || 0;
+    if (eligible && ab.phase === "idle" && impact >= 5.5){
+      ab.phase = "inflate"; ab.age = 0; ab.contact = 0;
+    }
+    if (!eligible){ ab.phase = "idle"; ab.pressure = 0; ab.mesh.visible = false; return; }
+    if (ab.phase === "idle") return;
+
+    ab.age += Math.max(dt, 0.001);
+    if (ab.phase === "inflate"){
+      ab.pressure = clamp(ab.pressure + dt * (0.95 + Math.min(impact, 12) * 0.055), 0, 1);
+      if (ab.pressure > 0.985){ ab.phase = "deform"; ab.pressure = 1; }
+    } else if (ab.phase === "deform"){
+      ab.pressure = 1 - ab.contact * 0.20;
+      ab.contact = clamp(ab.contact + dt * (0.055 - ab.contact * 0.030), 0, 1);
+      if (ab.age > 1.25) ab.phase = "deflate";
+    } else if (ab.phase === "deflate"){
+      ab.pressure = clamp(ab.pressure - dt * 0.42, 0, 1);
+      ab.contact = clamp(ab.contact - dt * 0.18, 0, 1);
+    }
+
+    ab.mesh.visible = ab.phase !== "deflate" || ab.pressure > 0.015;
+    if (!ab.mesh.visible) return;
+
+    var pos = ab.mesh.geometry.attributes.position;
+    var inflate = ab.phase === "inflate" ?
+      (1 - Math.pow(1 - ab.pressure, 2)) : ab.pressure;
+    var bulge = 0.19 + 0.21 * inflate;
+    var occupantForward = interiorParts.driver.position.z;
+    var occupantX = interiorParts.driver.position.x;
+    var occupantY = interiorParts.driver.position.y;
+
+    for(var i=0;i<pos.count;i++){
+      var r = ab.rest[i], v = ab.vel[i];
+      var nx = r.x / 0.22, ny = r.y / 0.20;
+      var edge = Math.max(Math.abs(nx), Math.abs(ny));
+      var targetZ = bulge * (1 - edge * edge * 0.36) * inflate;
+      var targetX = r.x * (0.86 + 0.14 * inflate);
+      var targetY = r.y * (0.86 + 0.14 * inflate);
+
+      /* Find the driver's chest/head zone in bag-local coordinates.
+         It creates an indentation rather than making the surface
+         pass through or replace the character body. */
+      var dx = occupantX - (driverX + r.x);
+      var dy = occupantY - (wheelY - 0.01 + targetY);
+      var dz = occupantForward - (dashZ + targetZ);
+      var near = Math.sqrt(dx*dx + dy*dy + dz*dz);
+      if (near < 0.42 && ab.phase !== "inflate"){
+        ab.contact = clamp(ab.contact + dt * 0.16, 0, 1);
+        targetZ *= 1 - clamp(1 - near / 0.42, 0, 0.72) * ab.contact;
+      }
+
+      var k = 38.0, damp = 8.5;
+      v.x += ((targetX - r.x) * k - v.x * damp) * dt;
+      v.y += ((targetY - r.y) * k - v.y * damp) * dt;
+      v.z += ((targetZ - pos.getZ(i)) * k - v.z * damp) * dt;
+      r.x += v.x * dt; r.y += v.y * dt;
+      var nextZ = pos.getZ(i) + v.z * dt;
+      pos.setXYZ(i, r.x, r.y, nextZ);
+    }
+    pos.needsUpdate = true;
+    ab.mesh.geometry.computeVertexNormals();
+    ab.mesh.geometry.computeBoundingBox();
+    ab.mesh.geometry.computeBoundingSphere();
+
+    ab.mesh.position.set(driverX, 0.98, 0.50);
+    ab.mesh.scale.set(vehicleId === "modelt" ? 0.82 :
+                      vehicleId === "van" ? 1.10 : 1.0,
+                      0.92, 1.0);
+  })();
   interiorParts.driver.position.set(
     driverX + dc.x + cabinDeform.x * 0.75,
     (vehicleId === "motorcycle" ? 0.20 :
